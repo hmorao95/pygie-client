@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-11-03
+
 ### Added
 
 - `GIE` client for the APIs of GIE's transparency platforms (manual v013):
@@ -39,4 +41,5 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 - Network-mocked test suite on hand-made fixtures, one opt-in live test,
   Sphinx docs.
 
-[Unreleased]: https://github.com/hmorao95/gie-api/commits/main
+[Unreleased]: https://github.com/hmorao95/gie-api/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/hmorao95/gie-api/releases/tag/v0.1.0
