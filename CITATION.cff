@@ -1,0 +1,43 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it using these metadata."
+title: "gie-api"
+abstract: >-
+  A small Python wrapper for the APIs of Gas Infrastructure Europe's transparency platforms that fetches AGSI+ daily gas storage inventories, ALSI daily LNG terminal inventories and send-out, their unavailability reports and IIP urgent market messages into typed, optionally tidy pandas or polars DataFrames, with incremental CSV updates and a command-line interface.
+type: software
+authors:
+  - family-names: "Morão"
+    given-names: "Hugo"
+    email: "132693995+hmorao95@users.noreply.github.com"
+version: "0.1.0"
+date-released: "2026-11-03"
+license: MIT
+repository-code: "https://github.com/hmorao95/gie-api"
+url: "https://github.com/hmorao95/gie-api"
+keywords:
+  - gie
+  - agsi
+  - alsi
+  - gas storage
+  - lng
+  - natural gas
+  - europe
+  - python
+references:
+  - type: data
+    title: "AGSI+ Aggregated Gas Storage Inventory"
+    authors:
+      - name: "Gas Infrastructure Europe (GIE)"
+    url: "https://agsi.gie.eu/"
+    notes: "Underlying storage data accessed through this wrapper."
+  - type: data
+    title: "ALSI Aggregated LNG Storage Inventory"
+    authors:
+      - name: "Gas Infrastructure Europe (GIE)"
+    url: "https://alsi.gie.eu/"
+    notes: "Underlying LNG data accessed through this wrapper."
+  - type: data
+    title: "GIE Inside Information Platform (IIP)"
+    authors:
+      - name: "Gas Infrastructure Europe (GIE)"
+    url: "https://iip.gie.eu/"
+    notes: "Urgent market messages accessed through this wrapper."
