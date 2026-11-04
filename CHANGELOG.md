@@ -19,6 +19,12 @@ and this project adheres to [Semantic Versioning](https://semver.org).
   a numeric key whether it reads `110` or `110.0` (a key column turns
   float when a fetch has a gap in it), so a revised row replaces the
   stored one instead of being added next to it.
+- `update_csv` and `new_observations` on wide storage or LNG extracts now
+  treat a change of `status` as a revision. When GIE confirmed an estimate
+  (`E` to `C`) without changing its values, the stored row kept the stale
+  `E`; now the confirmed row is written. Rows still inside the look-back
+  window are corrected on the next run. Tidy extracts have no `status`
+  column and are unchanged.
 
 ## [0.1.1] - 2026-11-03
 

@@ -2087,6 +2087,10 @@ class GIE:
         """
         Return the identifying and the compared columns of an extract.
 
+        The wide shape also compares ``status``, so an estimate that GIE
+        confirms (``E`` to ``C``) with unchanged values counts as a revision.
+        The tidy shape has no ``status`` column.
+
         Args:
             spec (Dataset): ``storage`` or ``lng``.
             tidy (bool): Whether the extract is in the tidy shape.
@@ -2096,7 +2100,7 @@ class GIE:
         """
         if tidy:
             return ["date", *_ENTITY, "variable"], ["value", "unit"]
-        return ["date", *_ENTITY], [c for c, _ in spec.measures]
+        return ["date", *_ENTITY], ["status", *(c for c, _ in spec.measures)]
 
     def new_observations(
         self,
@@ -2238,9 +2242,9 @@ def _numeric(values: Sequence[str]) -> list[str]:
         values (Sequence[str]): The compared value columns.
 
     Returns:
-        list[str]: All of them except the text ``unit``.
+        list[str]: All of them except the text ``unit`` and ``status``.
     """
-    return [c for c in values if c != "unit"]
+    return [c for c in values if c not in {"unit", "status"}]
 
 
 # --------------------------------------------------------------------------- #

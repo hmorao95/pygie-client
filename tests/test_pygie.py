@@ -374,6 +374,7 @@ class FakeGIE:
         self.calls: list[tuple[str, str, dict[str, str]]] = []
         self.ignore_dates = False  # behave as if the API ignored from/to
         self.revised: dict[tuple[str, str], str] = {}  # (code, day) -> gasInStorage
+        self.confirmed: set[tuple[str, str]] = set()  # (code, day) now status C
         self.kinds = _facility_kinds()
 
     def request(self, platform: str, path: str = "", params: Any = ()) -> Any:
@@ -414,6 +415,8 @@ class FakeGIE:
             row = build(code, day, i, kind if "facility" in query else None)
             if (code, text) in self.revised:
                 row["gasInStorage"] = self.revised[code, text]
+            if (code, text) in self.confirmed:
+                row["status"] = "C"
             rows.append(row)
         return rows[::-1]
 
@@ -1324,6 +1327,26 @@ def test_update_csv_cycle(client: GIE, fake: FakeGIE, tmp_path: Path) -> None:
     assert len(stored) == 24
     assert list(stored["country"]) == ["ES"] * 12 + ["FR"] * 12
     assert 35.0 in set(stored["gas_in_storage"])
+
+
+def test_update_csv_status_confirmation(
+    client: GIE, fake: FakeGIE, tmp_path: Path
+) -> None:
+    """An estimate confirmed with unchanged values (E -> C) is a revision."""
+    path = tmp_path / "storage.csv"
+    client.update_csv(path, "storage", country="ES")
+    first = client.storage("ES")
+    assert first["status"].iloc[-1] == "E"
+    fake.confirmed.add(("ES", "2024-01-12"))
+    new = client.new_observations(first, "storage", country="ES")
+    assert list(new["status"]) == ["C"]
+    changed = client.update_csv(path, "storage", country="ES")
+    assert list(changed["date"]) == [pd.Timestamp("2024-01-12")]
+    assert list(changed["status"]) == ["C"]
+    stored = pd.read_csv(path)
+    assert len(stored) == 12
+    assert set(stored["status"]) == {"C"}
+    assert client.update_csv(path, "storage", country="ES").empty
 
 
 def test_update_csv_tidy_and_explicit_start(
