@@ -974,6 +974,20 @@ def test_storage_default_region_and_countries(client: GIE, fake: FakeGIE) -> Non
     assert len(frame) == 9
 
 
+@pytest.mark.parametrize("country", [[], "", [" ", ""]])
+def test_empty_country_filter_is_refused(
+    client: GIE, fake: FakeGIE, country: str | list[str]
+) -> None:
+    """A country filter given but empty raises instead of widening the call."""
+    with pytest.raises(ValueError, match="holds no country code"):
+        client.storage(country=country, start="2024-01-01")
+    with pytest.raises(ValueError, match="holds no country code"):
+        client.lng(country=country, level="company")
+    with pytest.raises(ValueError, match="holds no country code"):
+        client.unavailability("storage", country=country)
+    assert fake.calls == []
+
+
 def test_storage_company_and_facility_lookup(client: GIE, fake: FakeGIE) -> None:
     """A company or facility gets its country (and company) from the listing."""
     company = client.storage(company=_FR, start="2024-01-12")
@@ -1453,6 +1467,14 @@ def test_cli_series(cli: Any, fake: FakeGIE, tmp_path: Path) -> None:
         command=["lng", "--country", "ES", "--level", "facility", "--out", "es.xlsx"],
     )
     assert (tmp_path / "outputs" / "es.xlsx").exists()
+
+
+@pytest.mark.parametrize("command", ["storage", "unavailability"])
+def test_cli_empty_country_is_refused(cli: Any, fake: FakeGIE, command: str) -> None:
+    """``--country ";"`` is an error, not the EU aggregate or every country."""
+    with pytest.raises(ValueError, match="holds no country code"):
+        fire.Fire(cli, command=[command, "--country", ";"])
+    assert fake.calls == []
 
 
 def test_cli_unavailability_and_umm(cli: Any, fake: FakeGIE) -> None:

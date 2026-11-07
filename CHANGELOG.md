@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+### Fixed
+
+- `storage` and `lng` with a country filter that holds no code
+  (`country=[]`, `country=""`, or `--country ";"` on the command line)
+  silently returned the EU aggregate (or, with `level=`, every country).
+  They now raise `ValueError`; leave `country` out (`None`) for the
+  aggregate.
+- `unavailability` with such an empty country filter fetched the reports of
+  every country. It now raises `ValueError` too.
+
 ## [0.1.2] - 2026-11-04
 
 ### Fixed

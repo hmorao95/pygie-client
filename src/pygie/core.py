@@ -410,6 +410,30 @@ def _countries(values: object) -> list[str]:
     return list(dict.fromkeys(v.upper() for v in _as_list(values)))
 
 
+def _country_filter(values: object) -> list[str]:
+    """
+    Normalise the country filter of a data call, refusing an empty one.
+
+    ``None`` means no country. A filter given but holding no code (``[]``,
+    ``""`` or ``--country ";"``) would otherwise be dropped and widen the
+    call to the EU aggregate or to every country.
+
+    Args:
+        values (object): One code, several, or ``None``.
+
+    Returns:
+        list[str]: The codes (empty for ``None``).
+
+    Raises:
+        ValueError: If a country filter is given but empty.
+    """
+    countries = _countries(values)
+    if values is not None and not countries:
+        msg = f"country={values!r} holds no country code; pass None for no country filter."
+        raise ValueError(msg)
+    return countries
+
+
 def _day_bounds(
     start: str | dt.date | None, end: str | dt.date | None
 ) -> tuple[pd.Timestamp | None, pd.Timestamp | None]:
@@ -1402,11 +1426,12 @@ class GIE:
             list[_Target]: The entities, at least one.
 
         Raises:
-            ValueError: If the arguments contradict each other.
+            ValueError: If the arguments contradict each other or the country
+                filter is given but empty.
         """
         aggregate = _choice(region, _REGIONS, "region")
         depth = _choice(level, _LEVELS, "level")
-        countries = _countries(country)
+        countries = _country_filter(country)
         company = company.strip() if company else None
         facility = facility.strip() if facility else None
         if aggregate is not None:
@@ -1637,7 +1662,8 @@ class GIE:
         company is looked up in :meth:`facilities`. ``level="company"`` or
         ``level="facility"`` fetches every company or facility of the given
         countries (all countries when none), ``level="country"`` every
-        country.
+        country. A ``country`` given but empty (``[]``) is an error, not the
+        EU aggregate.
 
         Both date bounds are inclusive periods: ``2024``, ``2024-Q2``,
         ``2024-06`` or a day; no ``start`` means from the first report
@@ -1831,11 +1857,11 @@ class GIE:
 
         Raises:
             ValueError: If ``company`` or ``facility`` lack the codes above
-                them.
+                them, or the country filter is given but empty.
         """
         platform = _platform(dataset)
         spec = DATASETS[f"{_platform_name(platform)}_unavailability"]
-        countries = _countries(country)
+        countries = _country_filter(country)
         if (company and len(countries) != 1) or (facility and not company):
             msg = "company needs one country, and facility needs company and country."
             raise ValueError(msg)
