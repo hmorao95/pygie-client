@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+### Changed
+
+- A source column whose name has accents or umlauts now gets them spelled out
+  in its snake_case name (`Região` becomes `regiao`, was `regi_o`; `Größe`
+  becomes `groesse`, was `gr_e`), so such a column is renamed.
+
 ### Fixed
 
 - `storage` and `lng` with a country filter that holds no code
@@ -22,6 +28,40 @@ and this project adheres to [Semantic Versioning](https://semver.org).
   file in the ANSI code page. The development environment now defaults to
   Python 3.12 (`.python-version`), which reads it as UTF-8. CI still runs the
   checks on 3.10. The README gives workarounds for 3.10 and 3.11.
+
+### Security
+
+- wrapkit is now pinned at
+  [v0.2.9](https://github.com/hmorao95/wrapkit/releases/tag/v0.2.9) (was
+  v0.2.6), which brings these fixes:
+  - The key masking now also covers the `urllib3.connection`,
+    `urllib3.poolmanager` and `httpcore` loggers. urllib3 logs the full
+    request URL there at WARNING when a response's headers fail to parse.
+    The GIE key travels only in the `x-key` header, never in a URL, so these
+    records did not hold it; this widens the safety net.
+  - Cache entries are written through a temp file created exclusively under a
+    random name, owner-only on POSIX. Another account that can write the
+    cache directory can no longer redirect the write to another file. An
+    entry that is not a regular file is ignored.
+  - The CLI's one-line error message is masked by wrapkit too. pygie already
+    masked the key in its error messages, so this is a second layer; the
+    output is unchanged.
+  - Also from v0.2.7 and v0.2.8:
+    - Month bounds written `2024-6`, `06/2024`, `Jun 2024` or `2024.06` now
+      cover the whole month; as an `end` they used to stop at the month's first
+      day.
+    - The SDMX month spelling `2024-M06` now means June 2024. It was read as 1
+      January 2024, so an `end` bound kept only that day.
+    - With `--log-file`, the traceback of a failed command now has the same
+      secrets masked as the log lines. pygie's errors are already masked and
+      the key is never in a URL, so this too is a safety net.
+    - A failed TLS certificate check now fails at once. It used to be retried
+      four times, about 15 s of waiting, before the same error.
+    - A cache lifetime of 0 now always refetches. An entry written a moment
+      earlier could still be served when its file time was a hair ahead of the
+      clock.
+    - `--out ./data.csv` now writes to the current directory, as a path with a
+      folder should; it used to land in `outputs/data.csv`.
 
 ## [0.1.2] - 2026-11-04
 
