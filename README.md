@@ -319,7 +319,7 @@ affected.
 
 If you use this wrapper, please cite it (see [CITATION.cff](https://github.com/hmorao95/gie-api/blob/main/CITATION.cff)):
 
-> Morão, H. (2026). *gie-api* (v0.1.2) [Software].
+> Morão, H. (2026). *gie-api* (v0.2.0) [Software].
 > https://github.com/hmorao95/gie-api
 
 **You must also credit GIE as the source of the data**, which is a condition
