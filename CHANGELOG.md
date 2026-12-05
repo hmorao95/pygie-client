@@ -34,6 +34,19 @@ and this project adheres to [Semantic Versioning](https://semver.org).
   v0.2.9), for its enforced rate limits (`RateLimit`, a throttle shared by
   key) and a `Retry-After` honoured in full.
 
+### Removed
+
+- **Breaking:** the on-disk cache of raw answers is gone. `GIE` no longer
+  takes `cache_dir` or `cache_ttl_hours`, has no `cache_dir` attribute (its
+  `repr` shows only whether a key is set), and `DEFAULT_CACHE_DIR` is no
+  longer exported. Every call now goes to the API; a repeated call makes its
+  requests again, still paced by GIE's limit of 60 calls a minute (wrapkit's
+  `Throttle`). Provider terms restrict storing their content, so the wrapper
+  keeps no copy of it on disk. Keep what you need with `to_csv`,
+  `to_parquet`, `update_csv` or the CLI's `--out`. The old cache folder,
+  `~/.cache/pygie`, is no longer read and can be deleted by hand. The
+  in-memory memo of the company listings, per client, stays.
+
 ### Fixed
 
 - A cached answer whose file time is ahead of the clock is now fetched again

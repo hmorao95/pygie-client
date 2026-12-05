@@ -452,13 +452,13 @@ def fake() -> FakeGIE:
 
 @pytest.fixture
 def client(monkeypatch: pytest.MonkeyPatch, fake: FakeGIE) -> GIE:
-    """A cache-free client answered by the fake API."""
+    """A client answered by the fake API."""
     monkeypatch.setattr(
         GIE,
         "_request",
         lambda self, platform, path="", params=(): fake.request(platform, path, params),
     )
-    return GIE(api_key=_KEY, cache_dir=None, requests_per_second=None)
+    return GIE(api_key=_KEY, requests_per_second=None)
 
 
 def _series(fake: FakeGIE) -> list[dict[str, str]]:
@@ -608,15 +608,13 @@ def test_listing_shapes() -> None:
 def test_key_from_environment_and_argument(monkeypatch: pytest.MonkeyPatch) -> None:
     """GIE_API_KEY wins over GIE_APIKEY; an explicit argument wins over both."""
     monkeypatch.setenv("GIE_APIKEY", "cran-style-key-123456")
-    assert GIE(cache_dir=None)._key() == "cran-style-key-123456"
+    assert GIE()._key() == "cran-style-key-123456"
     monkeypatch.setenv(KEY_ENV, f" {_KEY} ")
-    assert GIE(cache_dir=None)._key() == _KEY
-    assert (
-        GIE(api_key="explicit-key-0000", cache_dir=None)._key() == "explicit-key-0000"
-    )
+    assert GIE()._key() == _KEY
+    assert GIE(api_key="explicit-key-0000")._key() == "explicit-key-0000"
     # An explicit empty key means "no key", whatever the environment says.
     with pytest.raises(ValueError, match="No GIE API key"):
-        GIE(api_key="", cache_dir=None)._key()
+        GIE(api_key="")._key()
 
 
 def test_missing_key_fails_before_any_request() -> None:
@@ -631,13 +629,12 @@ def test_missing_key_fails_before_any_request() -> None:
     assert session.calls == []
 
 
-def test_repr_hides_key(fake_home: Path) -> None:
+def test_repr_hides_key() -> None:
     """The repr says whether a key is set, never what it is."""
     gie = GIE(api_key=_KEY)
     assert _KEY not in repr(gie)
     assert repr(gie).endswith("api_key=set)")
     assert repr(GIE(api_key="")).endswith("api_key=unset)")
-    assert gie.cache_dir == fake_home / ".cache" / "pygie"
     assert "gie-api" in str(gie.session.headers["User-Agent"])
     # The key is sent per request, never stored on the session.
     assert _KEY not in json.dumps(dict(gie.session.headers))
@@ -645,7 +642,7 @@ def test_repr_hides_key(fake_home: Path) -> None:
 
 def test_key_is_redacted_from_logs(caplog: pytest.LogCaptureFixture) -> None:
     """A registered key is masked in URLs, headers and messages of every HTTP logger."""
-    GIE(api_key=_KEY, cache_dir=None)  # registers the key with the filter
+    GIE(api_key=_KEY)  # registers the key with the filter
     lines = [
         (
             "urllib3.connectionpool",
@@ -712,25 +709,23 @@ class FakeSession:
 
 def _session_client(
     session: FakeSession,
-    tmp_path: Path | None = None,
     api_key: str | None = _KEY,
     **kwargs: Any,
 ) -> GIE:
     """Build a client on a fake session (the throttle sleeps instantly)."""
     return GIE(
         api_key=api_key,
-        cache_dir=tmp_path,
         requests_per_second=None,
         session=cast("requests.Session", session),
         **kwargs,
     )
 
 
-def test_request_sends_key_header_and_caches_without_it(tmp_path: Path) -> None:
-    """The key goes in the x-key header only; the cache never holds it."""
+def test_request_sends_key_header_and_always_asks_the_api() -> None:
+    """The key goes in the x-key header only; a repeat asks the API again."""
     payload = {"last_page": 1, "total": 1, "data": [{"name": "EU"}]}
-    session = FakeSession(FakeResponse(200, payload))
-    gie = _session_client(session, tmp_path)
+    session = FakeSession(FakeResponse(200, payload), FakeResponse(200, payload))
+    gie = _session_client(session)
     params = [("type", "eu"), ("page", "1")]
     assert gie._request("agsi", "", params) == payload
     call = session.calls[0]
@@ -738,18 +733,12 @@ def test_request_sends_key_header_and_caches_without_it(tmp_path: Path) -> None:
     assert call["params"] == params
     assert call["headers"] == {"x-key": _KEY}
     assert all(_KEY not in str(v) for k, v in params)
-    # A second client with another key reads the same cache entry.
-    again = _session_client(session, tmp_path, api_key="another-key-123456")
-    assert again._request("agsi", "", params) == payload
-    assert len(session.calls) == 1
-    files = list(tmp_path.iterdir())
-    assert len(files) == 1
-    assert _KEY not in files[0].name
-    assert _KEY not in files[0].read_text("utf-8")
+    assert gie._request("agsi", "", params) == payload
+    assert len(session.calls) == 2
 
 
-def test_error_payload_with_status_200(tmp_path: Path) -> None:
-    """GIE's HTTP 200 'access denied' answer is an error, not data, and is not cached."""
+def test_error_payload_with_status_200() -> None:
+    """GIE's HTTP 200 'access denied' answer is an error, not data."""
     denied = {
         "last_page": 0,
         "total": 0,
@@ -769,7 +758,7 @@ def test_error_payload_with_status_200(tmp_path: Path) -> None:
             },
         ),
     )
-    gie = _session_client(session, tmp_path)
+    gie = _session_client(session)
     with pytest.raises(
         RuntimeError,
         match=r"GIE API error for agsi/api: access denied: Invalid or missing API key \(check GIE_API_KEY",
@@ -777,7 +766,6 @@ def test_error_payload_with_status_200(tmp_path: Path) -> None:
         gie._request("agsi", "", [("country", "ES")])
     with pytest.raises(RuntimeError, match="agsi/api/about"):
         gie._request("agsi", "about", [("show", "listing")])
-    assert list(tmp_path.iterdir()) == []
 
 
 def test_errors_never_quote_the_key() -> None:
@@ -883,12 +871,11 @@ def test_rate_limit_not_retried_past_the_budget(
 def test_server_errors_retry_through_the_throttle(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A 5xx retry waits on the throttle again; a cache hit does not."""
+    """A 5xx retry waits on the throttle again."""
     monkeypatch.setattr("wrapkit.http._jitter", lambda: 1.0)
     session = FakeSession(FakeResponse(503), FakeResponse(200, {"data": []}))
     gie = GIE(
         api_key=_KEY,
-        cache_dir=None,
         session=cast("requests.Session", session),
         max_retries=1,
     )
@@ -898,16 +885,18 @@ def test_server_errors_retry_through_the_throttle(
     assert len(session.calls) == 2
 
 
-def test_cache_hits_skip_the_throttle(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_repeated_requests_each_wait_on_the_throttle(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Only network requests wait on the throttle."""
-    session = FakeSession(FakeResponse(200, {"data": []}))
-    gie = _session_client(session, tmp_path)
+    """A repeated request goes to the API again and waits its turn."""
+    session = FakeSession(
+        FakeResponse(200, {"data": []}), FakeResponse(200, {"data": []})
+    )
+    gie = _session_client(session)
     turns = _count_turns(gie, monkeypatch)
     gie._request("agsi")
     gie._request("agsi")
-    assert len(turns) == 1
+    assert len(turns) == len(session.calls) == 2
 
 
 def test_every_page_waits_on_the_throttle(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -932,7 +921,7 @@ def test_rate_limit_is_gies_published_limit() -> None:
 
 def test_default_throttle_stays_under_sixty_a_minute() -> None:
     """The default rate (0.9 a second) is slower than the limit."""
-    gie = GIE(api_key=_KEY, cache_dir=None)
+    gie = GIE(api_key=_KEY)
     assert gie._throttle.interval == pytest.approx(1 / 0.9)
     assert gie._throttle.limit is pygie.RATE_LIMIT
 
@@ -940,22 +929,22 @@ def test_default_throttle_stays_under_sixty_a_minute() -> None:
 @pytest.mark.parametrize("rate", [None, 0])
 def test_throttle_cannot_be_turned_off(rate: float | None) -> None:
     """None or 0 means the limit's own rate: one call a second."""
-    gie = GIE(api_key=_KEY, cache_dir=None, requests_per_second=rate)
+    gie = GIE(api_key=_KEY, requests_per_second=rate)
     assert gie._throttle.interval == pytest.approx(1.0)
 
 
 def test_slower_rate_allowed_faster_rate_rejected() -> None:
     """A slower rate is kept; one above 60 a minute raises RateLimitError."""
-    slow = GIE(api_key=_KEY, cache_dir=None, requests_per_second=0.5)
+    slow = GIE(api_key=_KEY, requests_per_second=0.5)
     assert slow._throttle.interval == pytest.approx(2.0)
     with pytest.raises(pygie.RateLimitError, match=r"every 1 s"):
-        GIE(api_key=_KEY, cache_dir=None, requests_per_second=2)
+        GIE(api_key=_KEY, requests_per_second=2)
 
 
 def test_platforms_and_clients_share_one_budget() -> None:
     """GIE counts calls per IP, so every client shares one throttle history."""
-    one = GIE(api_key=_KEY, cache_dir=None)
-    two = GIE(api_key="another-key-123456", cache_dir=None, requests_per_second=0.5)
+    one = GIE(api_key=_KEY)
+    two = GIE(api_key="another-key-123456", requests_per_second=0.5)
     assert one._throttle._state is two._throttle._state
 
 
@@ -1703,7 +1692,6 @@ def test_main_never_prints_the_key(
         core,
         "GIE",
         lambda: real(
-            cache_dir=None,
             requests_per_second=None,
             session=cast("requests.Session", session),
         ),
@@ -1777,9 +1765,9 @@ def test_version_matches_citation() -> None:
     not (os.environ.get("GIE_API_KEY") or os.environ.get("GIE_APIKEY")),
     reason="needs GIE_API_KEY",
 )
-def test_live_spain_storage_and_lng(tmp_path: Path) -> None:
+def test_live_spain_storage_and_lng() -> None:
     """Live: Spain's storage and LNG for one month, and the LNG listing."""
-    gie = GIE(cache_dir=tmp_path)
+    gie = GIE()
     terminals = gie.facilities("lng", "ES")
     assert len(terminals) >= 5
     storage = gie.storage("ES", start="2024-01", end="2024-01")

@@ -16,8 +16,6 @@ Exports:
     RATE_LIMIT: GIE's request limit (60 calls a minute), which the client
         enforces.
     RateLimitError: Raised when a client is asked for a faster rate.
-    DEFAULT_CACHE_DIR: Default ``cache_dir`` (``~/.cache/pygie``); pass
-        ``cache_dir=None`` instead to turn the on-disk cache off.
     main: Entry point for the ``python-fire`` command-line interface.
 """
 
@@ -26,7 +24,6 @@ from __future__ import annotations
 from pygie.core import (
     BASE_URLS,
     DATASETS,
-    DEFAULT_CACHE_DIR,
     GIE,
     KEY_ENV,
     RATE_LIMIT,
@@ -38,7 +35,6 @@ from pygie.core import (
 __all__ = [
     "BASE_URLS",
     "DATASETS",
-    "DEFAULT_CACHE_DIR",
     "GIE",
     "KEY_ENV",
     "RATE_LIMIT",

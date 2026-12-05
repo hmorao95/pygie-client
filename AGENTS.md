@@ -11,8 +11,8 @@ storage inventories), ALSI (daily LNG terminal inventories and send-out), their
 unavailability reports and IIP (urgent market messages). It mirrors the design
 of [`eia-api`](https://github.com/hmorao95/eia-api): one client class (`GIE`),
 typed pandas DataFrames with an opt-in tidy shape and polars output, automatic
-paging, CSV/Excel/Parquet/JSON export, incremental CSV updates, an on-disk
-cache and a python-fire CLI.
+paging, CSV/Excel/Parquet/JSON export, incremental CSV updates and a
+python-fire CLI.
 
 Layout:
 
@@ -26,8 +26,7 @@ Layout:
 
 Shared plumbing comes from [`wrapkit`](https://github.com/hmorao95/wrapkit),
 pinned by git tag in `pyproject.toml`: the package logger, secret redaction
-(`RedactFilter`), the CLI log handlers and the `main()` runner, the
-`DEFAULT_CACHE_DIR` sentinel and the disk cache, retries and the throttle, the
+(`RedactFilter`), the CLI log handlers and the `main()` runner, retries and the throttle, the
 User-Agent, period parsing, snake_case names, the tidy frame and polars
 conversion, the incremental helpers (`read_existing`, `select_new`,
 `upsert`), the file writer and the Fire helpers. Fix shared bugs there,
@@ -97,20 +96,22 @@ path, e.g.
 - **Typing**: `mypy --strict` and `ty` must pass; annotate everything.
 - **Exceptions**: assign the message to a `msg` variable, then `raise` (ruff `EM`).
 - **HTTP**: every request goes through the single `GIE._request` choke point,
-  which checks the key, handles caching, retries and GIE's error answers.
+  which checks the key, handles retries and GIE's error answers.
   Tests mock that method (the `client` fixture) or put a fake session
   underneath it; never hit the network in the default test run.
 - **Secrets**: the API key travels only in the `x-key` header, added per
   request (never to the session's headers). It is never logged, written to a
-  file, printed, or part of a cache key or URL. Every error message built in
+  file, printed, or part of a URL. Every error message built in
   `_request` passes through `_REDACT.redact`, and `RedactFilter` masks the key
   on the HTTP and package loggers as a safety net. Never add a CLI flag for
   the key.
 - **Rate limit**: GIE blocks a key for 60 s after 60 calls in a minute; keep
   the default throttle below one call a second.
-- **Cache**: `cache_dir` defaults to the `DEFAULT_CACHE_DIR` sentinel, which
-  the constructor resolves to `~/.cache/pygie`; `cache_dir=None` (or `""`)
-  means no on-disk cache. Never resolve the home directory at import.
+- **No cache**: the client keeps no disk cache of API answers (owner
+  decision, 2026-12-05: provider terms restrict storing their content), so
+  every call asks the API. Do not add one back; exports the user asks for
+  (`to_csv`, `update_csv` and the like) are fine. The per-client memo of the
+  company listings (`GIE._listings`) stays in memory only.
 - **Datasets**: a new measure in `DATASETS` needs a unit; field names are the
   API's camelCase run through `wrapkit.frames.snake`.
 - **Imports**: this package never imports fire directly; wrapkit's CLI helpers
@@ -118,8 +119,6 @@ path, e.g.
 
 ## Tests
 
-- `tests/conftest.py` points `Path.home` at a temporary directory for every
-  test (autouse `fake_home`), so no test touches the real `~/.cache`.
 - An autouse fixture removes `GIE_API_KEY`/`GIE_APIKEY` from the environment
   for every test except the live one.
 - The fixtures in `tests/test_pygie.py` are hand-made from the manual's

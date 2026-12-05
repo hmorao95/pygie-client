@@ -39,8 +39,7 @@ This module hides that behind a small, typed client. :class:`GIE`:
     wrappers (``tidy=True``) and converts to polars (``as_polars=True``),
   * writes CSV/Excel/Parquet/JSON and keeps a long CSV current with
     incremental upserts (:meth:`~GIE.update_csv`),
-  * caches raw JSON answers on disk and enforces GIE's limit of 60 calls a
-    minute (:data:`RATE_LIMIT`), shared by the three platforms.
+  * enforces GIE's limit of 60 calls a minute (:data:`RATE_LIMIT`), shared by the three platforms.
 
 The module also defines a small :class:`_Cli` facade that `python-fire
 <https://github.com/google/python-fire>`_ turns into a command-line interface.
@@ -67,14 +66,13 @@ import os  # Reads the API key from the environment.
 import time  # Waits out GIE's 60-second block after a 429.
 from collections.abc import Iterable  # Tells one filter value from several.
 from dataclasses import dataclass  # Immutable value types.
-from pathlib import Path  # Cross-platform paths for the cache and outputs.
+from pathlib import Path  # Cross-platform paths for the outputs.
 from typing import TYPE_CHECKING, Any, Literal, overload
 
 import pandas as pd  # The tabular data type returned throughout.
 import requests  # HTTP client for the GIE APIs.
 
-# Shared plumbing of the wrappers (logging, cache, retries, frames, CLI).
-from wrapkit.cache import DEFAULT_CACHE_DIR, DiskCache, resolve_cache_dir
+# Shared plumbing of the wrappers (logging, retries, frames, CLI).
 from wrapkit.cli import as_text, resolve_out, run, set_parse_fns
 from wrapkit.frames import as_polars as _to_polars
 from wrapkit.frames import period_end, period_start, snake, tidy_frame
@@ -96,14 +94,12 @@ if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
     import polars as pl
-    from wrapkit.cache import CacheDir
     from wrapkit.io import FrameFormat
 
 # Only the public surface is exported; helpers and the CLI facade stay private.
 __all__ = [
     "BASE_URLS",
     "DATASETS",
-    "DEFAULT_CACHE_DIR",
     "GIE",
     "KEY_ENV",
     "RATE_LIMIT",
@@ -112,7 +108,7 @@ __all__ = [
     "main",
 ]
 
-# Package name, also the cache directory under ``~/.cache``.
+# Package name.
 _PACKAGE = "pygie"
 
 # Distribution name, for the polars install hint.
@@ -1096,26 +1092,19 @@ class GIE:
 
     One instance lists the companies and facilities of each platform and pulls
     time series, unavailability reports and urgent market messages into
-    DataFrames, paging for you. The key, retries, throttling and on-disk
-    caching are handled internally.
+    DataFrames, paging for you. The key, retries and throttling are handled
+    internally; nothing is cached on disk, so every call asks the API.
 
     Args:
         api_key (str | None): Your GIE API key (free, from registration at
             agsi.gie.eu or alsi.gie.eu). Defaults to the ``GIE_API_KEY``
             environment variable, then ``GIE_APIKEY``; an explicit ``""``
             means no key. It is sent only in the ``x-key`` header, never
-            logged, never part of a cache file and masked in error messages.
+            logged and masked in error messages.
             Calls raise :class:`ValueError` when no key is set.
-        cache_dir (str | Path | None): Directory for cached JSON answers.
-            Defaults to :data:`DEFAULT_CACHE_DIR`, i.e. ``~/.cache/pygie``
-            (resolved when the client is built). ``None`` (or ``""``) disables
-            on-disk caching.
-        cache_ttl_hours (float): How long a cached answer stays fresh. GIE
-            publishes once a day (19:30 CET, with a second pass at 23:00), so
-            the 12-hour default rarely serves stale data.
         timeout (float): Per-request timeout in seconds.
         requests_per_second (float | None): Client-side rate for network
-            requests (cache hits never wait). GIE allows 60 calls a minute
+            requests. GIE allows 60 calls a minute
             (:data:`RATE_LIMIT`) and blocks the IP address for 60 s after a
             breach; the 0.9/s default stays below. A slower rate is allowed;
             ``None`` (or ``0``) means the limit's one call a second and
@@ -1132,8 +1121,6 @@ class GIE:
     def __init__(
         self,
         api_key: str | None = None,
-        cache_dir: CacheDir = DEFAULT_CACHE_DIR,
-        cache_ttl_hours: float = 12.0,
         timeout: float = 60.0,
         requests_per_second: float | None = _REQUESTS_PER_SECOND,
         max_retries: int = 4,
@@ -1145,10 +1132,6 @@ class GIE:
         Args:
             api_key (str | None): API key; ``GIE_API_KEY`` (then
                 ``GIE_APIKEY``) when ``None``.
-            cache_dir (str | Path | None): Where to cache answers; omit it (or
-                pass :data:`DEFAULT_CACHE_DIR`) for the default, ``None`` to
-                disable disk caching.
-            cache_ttl_hours (float): Freshness window for cached answers.
             timeout (float): Per-request timeout in seconds.
             requests_per_second (float | None): Network-request rate; at
                 most :data:`RATE_LIMIT`, ``None`` for the limit's rate. A
@@ -1162,8 +1145,6 @@ class GIE:
         # The key travels in a header only; should any log line or error
         # message ever quote it, it is masked.
         _REDACT.register(self._api_key)
-        self.cache_dir = resolve_cache_dir(cache_dir, _PACKAGE)
-        self._cache = DiskCache(self.cache_dir, cache_ttl_hours * 3600.0, logger=_log)
         self.timeout = timeout
         # 429s are handled in _request (GIE blocks for 60 s, which wrapkit's
         # back-off would not wait out); wrapkit retries the 5xx answers.
@@ -1186,13 +1167,13 @@ class GIE:
         Describe the client without revealing the key.
 
         Returns:
-            str: ``GIE(cache_dir=..., api_key=set|unset)``.
+            str: ``GIE(api_key=set|unset)``.
         """
         key = "set" if self._api_key else "unset"
-        return f"GIE(cache_dir={self.cache_dir!r}, api_key={key})"
+        return f"GIE(api_key={key})"
 
     # ------------------------------------------------------------------ #
-    # HTTP + cache
+    # HTTP
     # ------------------------------------------------------------------ #
     def _key(self) -> str:
         """
@@ -1218,10 +1199,9 @@ class GIE:
         """
         Perform one GET against a platform's API and return the decoded JSON.
 
-        Serves a fresh cached answer when one exists; otherwise calls the API
-        with the key in the ``x-key`` header (retrying 429/5xx answers and
-        dropped connections, every attempt through the throttle), turns an error into a short, key-free message
-        and caches the answer.
+        Calls the API with the key in the ``x-key`` header (retrying 429/5xx
+        answers and dropped connections, every attempt through the throttle)
+        and turns an error into a short, key-free message.
 
         Args:
             platform (str): ``agsi``, ``alsi`` or ``iip``.
@@ -1240,9 +1220,6 @@ class GIE:
         key = self._key()
         url = f"{BASE_URLS[platform]}/{path}" if path else BASE_URLS[platform]
         label = f"{platform}/api/{path}".rstrip("/")
-        hit, payload = self._cache.get(url, params)
-        if hit:
-            return payload
         _log.debug("GET %s %s", label, loggable(params, ()))
         for attempt in range(1, self._max_retries + 2):
             try:
@@ -1291,7 +1268,6 @@ class GIE:
                 f"GIE API error for {label}: {_payload_error(payload)}"
             )
             raise RuntimeError(msg)
-        self._cache.put(url, params, payload)
         return payload
 
     def _pages(

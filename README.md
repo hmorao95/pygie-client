@@ -38,9 +38,9 @@ that for you:
 - Exports to CSV/Excel/Parquet/JSON, and keeps a long CSV current with
   incremental upserts (re-fetches a look-back window, appends new gas days,
   overwrites revised and newly confirmed ones).
-- Caches raw JSON answers on disk (12 h), enforces GIE's rate limit and
-  retries throttled or failed calls.
-- Keeps your API key out of logs, error messages and the cache.
+- Enforces GIE's rate limit and retries throttled or failed calls. Nothing is
+  cached on disk: every call asks the API.
+- Keeps your API key out of logs and error messages.
 
 ## API key
 
@@ -58,7 +58,7 @@ $env:GIE_API_KEY = "your-key"        # PowerShell
 `GIE_APIKEY` (the name the R package `gie` uses) works too, and so does
 `GIE(api_key=...)`. Without a key, calls fail at once with an `Error: No GIE
 API key ...` message. The key is sent only in the `x-key` HTTP header; it is
-never logged, never part of a cache file and masked (`***`) in any error
+never logged and masked (`***`) in any error
 message or log line that might quote it. The CLI reads it from the
 environment only, never from a flag, so it stays out of your shell history.
 
@@ -131,8 +131,9 @@ Which series a call returns:
 Each request covers one entity, and up to 300 gas days per page; a long
 history of many facilities therefore takes many calls. At GIE's 60 calls a
 minute, the default rate (0.9 calls a second) keeps you just under the limit
-(see "Request limits" below), and the on-disk cache means
-repeating a query costs nothing.
+(see "Request limits" below). Nothing is cached, so repeating a query makes
+the same calls again: save what you need with `--out`, `to_parquet` or
+`update_csv`.
 
 ## Datasets
 
@@ -174,7 +175,7 @@ says repeated breaches can put the account on a permanent blacklist.
 The client enforces the limit:
 
 - At least one second between network requests, 0.9 calls a second by
-  default. Cache hits do not wait. Every page, retry and listing look-up
+  default. Every page, retry and listing look-up
   waits its turn.
 - AGSI+, ALSI and IIP share one budget, and so do all `GIE` clients and
   threads in one Python process.
@@ -191,24 +192,6 @@ throttle cannot be turned off. The limit is `pygie.RATE_LIMIT`.
 Separate processes (two scripts, or parallel jobs) do not coordinate: each
 keeps its own one-call-a-second pace, and together they can exceed GIE's
 per-IP limit. Run one at a time from the same machine.
-
-## Cache
-
-Raw JSON answers are cached on disk and reused for `cache_ttl_hours` (12 by
-default). `cache_dir` chooses where:
-
-```python
-from pygie import DEFAULT_CACHE_DIR, GIE
-
-GIE()  # default: ~/.cache/pygie
-GIE(cache_dir=DEFAULT_CACHE_DIR)  # the same, spelled out
-GIE(cache_dir="my_cache")  # a directory of your choice
-GIE(cache_dir=None)  # no on-disk cache
-```
-
-The default directory is resolved when the client is built. Cache file names
-and contents never include the key. The CLI always caches in the default
-directory.
 
 ## Output shapes
 
@@ -284,7 +267,7 @@ command prints a one-line `Error: ...` and exits with code 1.
 ## Logging
 
 The library logs to the `pygie` logger and stays silent until you attach a
-handler. Requests, cache hits, throttle sleeps and each page go out at
+handler. Requests, throttle sleeps and each page go out at
 `DEBUG`; retries after a 429/5xx answer at `WARNING`; one summary line per
 fetch, export or incremental update at `INFO`. The key never appears: it is
 not in any URL, and a filter on the package and HTTP loggers masks it should
