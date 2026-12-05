@@ -15,6 +15,10 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ### Changed
 
+- **Breaking:** Python 3.12 is now the minimum supported version (3.10
+  reached end of life in October 2026); 3.10 and 3.11 users keep the last
+  release that supports them.
+- Lock refreshed; soupsieve 4.x (security fixes).
 - README: the licence section is now "Data and terms". It says the MIT
   License covers the code only, not the data, and gives the provider's
   terms (read 5 December 2026), the credit wording and the restrictions
