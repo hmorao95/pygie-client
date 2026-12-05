@@ -38,7 +38,7 @@ that for you:
 - Exports to CSV/Excel/Parquet/JSON, and keeps a long CSV current with
   incremental upserts (re-fetches a look-back window, appends new gas days,
   overwrites revised and newly confirmed ones).
-- Caches raw JSON answers on disk (12 h), throttles below GIE's rate limit and
+- Caches raw JSON answers on disk (12 h), enforces GIE's rate limit and
   retries throttled or failed calls.
 - Keeps your API key out of logs, error messages and the cache.
 
@@ -130,8 +130,9 @@ Which series a call returns:
 
 Each request covers one entity, and up to 300 gas days per page; a long
 history of many facilities therefore takes many calls. At GIE's 60 calls a
-minute, the default throttle (0.9 calls a second) keeps you just under the
-limit, and the on-disk cache means repeating a query costs nothing.
+minute, the default rate (0.9 calls a second) keeps you just under the limit
+(see "Request limits" below), and the on-disk cache means
+repeating a query costs nothing.
 
 ## Datasets
 
@@ -161,6 +162,35 @@ Some things to know about the data (from GIE's API manual):
   data, so the two need not add up.
 - For the United Kingdom, EU data run until 2020-12-30 and non-EU data start
   on 2020-12-31.
+
+## Request limits
+
+GIE allows 60 API calls a minute
+([API documentation, section 7.3](https://www.gie.eu/transparency-platform/GIE_API_documentation_v010.pdf),
+read 5 December 2026). It counts calls per IP address, and every page is a
+call. A client that goes over gets HTTP 429 for 60 seconds each time; GIE
+says repeated breaches can put the account on a permanent blacklist.
+
+The client enforces the limit:
+
+- At least one second between network requests, 0.9 calls a second by
+  default. Cache hits do not wait. Every page, retry and listing look-up
+  waits its turn.
+- AGSI+, ALSI and IIP share one budget, and so do all `GIE` clients and
+  threads in one Python process.
+- A 429 is retried after the server's `Retry-After` or, without one, after
+  60 seconds, never sooner. A `Retry-After` over 120 seconds is not waited
+  out: the call raises `RuntimeError` at once.
+- There is no daily quota, so `QuotaExhausted` never applies here.
+
+To go slower, pass a lower rate: `GIE(requests_per_second=0.5)`. A faster
+rate, such as `requests_per_second=2`, raises `pygie.RateLimitError` when the
+client is built, and `None` (or `0`) means the limit's one call a second: the
+throttle cannot be turned off. The limit is `pygie.RATE_LIMIT`.
+
+Separate processes (two scripts, or parallel jobs) do not coordinate: each
+keeps its own one-call-a-second pace, and together they can exceed GIE's
+per-IP limit. Run one at a time from the same machine.
 
 ## Cache
 

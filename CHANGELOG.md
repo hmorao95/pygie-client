@@ -7,12 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+### Added
+
+- `pygie.RATE_LIMIT`: GIE's limit of 60 calls a minute and where it is
+  stated (API documentation, section 7.3). `pygie.RateLimitError` is
+  re-exported from wrapkit. The README has a "Request limits" section.
+
+### Changed
+
+- The client now enforces GIE's limit. `requests_per_second=None` (or `0`)
+  no longer turns the throttle off: it means the limit's one call a second.
+  A rate above it raises `RateLimitError` when the client is built. The
+  default stays 0.9 calls a second.
+- All clients in a process, and the AGSI+, ALSI and IIP platforms, now share
+  one request budget, since GIE counts calls per IP address.
+- A 429 without `Retry-After` is now retried after 60 seconds, GIE's block
+  time, instead of after a 1-second back-off that would hit the block again.
+  A 429 with `Retry-After` waits that long (up to 120 seconds; a longer one
+  is not retried).
+- wrapkit is now pinned at
+  [v0.3.1](https://github.com/hmorao95/wrapkit/releases/tag/v0.3.1) (was
+  v0.2.9), for its enforced rate limits (`RateLimit`, a throttle shared by
+  key) and a `Retry-After` honoured in full.
+
 ### Fixed
 
-- wrapkit is now pinned at
-  [v0.2.10](https://github.com/hmorao95/wrapkit/releases/tag/v0.2.10) (was
-  v0.2.9): a cached answer whose file time is ahead of the clock is now
-  fetched again instead of being served as fresh.
+- A cached answer whose file time is ahead of the clock is now fetched again
+  instead of being served as fresh (wrapkit v0.2.10).
 
 ## [0.2.0] - 2026-11-18
 

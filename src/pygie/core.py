@@ -39,8 +39,8 @@ This module hides that behind a small, typed client. :class:`GIE`:
     wrappers (``tidy=True``) and converts to polars (``as_polars=True``),
   * writes CSV/Excel/Parquet/JSON and keeps a long CSV current with
     incremental upserts (:meth:`~GIE.update_csv`),
-  * caches raw JSON answers on disk and throttles below GIE's limit of 60
-    calls a minute.
+  * caches raw JSON answers on disk and enforces GIE's limit of 60 calls a
+    minute (:data:`RATE_LIMIT`), shared by the three platforms.
 
 The module also defines a small :class:`_Cli` facade that `python-fire
 <https://github.com/google/python-fire>`_ turns into a command-line interface.
@@ -64,6 +64,7 @@ Command line:
 from __future__ import annotations
 
 import os  # Reads the API key from the environment.
+import time  # Waits out GIE's 60-second block after a 429.
 from collections.abc import Iterable  # Tells one filter value from several.
 from dataclasses import dataclass  # Immutable value types.
 from pathlib import Path  # Cross-platform paths for the cache and outputs.
@@ -77,7 +78,14 @@ from wrapkit.cache import DEFAULT_CACHE_DIR, DiskCache, resolve_cache_dir
 from wrapkit.cli import as_text, resolve_out, run, set_parse_fns
 from wrapkit.frames import as_polars as _to_polars
 from wrapkit.frames import period_end, period_start, snake, tidy_frame
-from wrapkit.http import RetryPolicy, Throttle, get_with_retries, user_agent
+from wrapkit.http import (
+    RateLimit,
+    RateLimitError,
+    RetryPolicy,
+    Throttle,
+    get_with_retries,
+    user_agent,
+)
 from wrapkit.incremental import read_existing, select_new, upsert
 from wrapkit.io import write_frame
 from wrapkit.log import RedactFilter, configure_logging, loggable, package_logger
@@ -98,7 +106,9 @@ __all__ = [
     "DEFAULT_CACHE_DIR",
     "GIE",
     "KEY_ENV",
+    "RATE_LIMIT",
     "Dataset",
+    "RateLimitError",
     "main",
 ]
 
@@ -136,8 +146,25 @@ _PAGE_SIZE = 300
 # Safety cap on pages per query (300 rows each: far more than any series).
 _MAX_PAGES = 500
 
-# GIE allows 60 calls a minute and then blocks for 60 s; stay just below.
+#: GIE's request limit: 60 calls a minute, counted per IP address across
+#: AGSI+, ALSI and IIP. A breach answers 429 for 60 s each time, and repeated
+#: breaches can get the account blacklisted.
+RATE_LIMIT = RateLimit(
+    per_minute=60,
+    source=(
+        "https://www.gie.eu/transparency-platform/GIE_API_documentation_v010.pdf, "
+        "section 7.3 (read 2026-12-05)"
+    ),
+)
+
+# One throttle key for the three platforms: GIE counts calls per IP address.
+_THROTTLE_KEY = "gie.eu"
+
+# Default rate: just below the limit's one call a second.
 _REQUESTS_PER_SECOND = 0.9
+
+# How long GIE refuses an IP address after a breach (API manual, section 7.3).
+_BLOCK_SECONDS = 60.0
 
 # The aggregates of the ``type`` parameter: Europe, non-EU and (ALSI only)
 # "Additional Information", such as Spain's virtual balancing LNG tank.
@@ -996,6 +1023,31 @@ def _as_int(value: object) -> int:
         return 0
 
 
+def _block_wait(resp: requests.Response) -> float | None:
+    """
+    Return how long to wait before retrying a 429, or ``None`` not to retry.
+
+    GIE refuses an IP address for 60 s after a breach of its limit, so a 429
+    without ``Retry-After`` waits that long; a numeric ``Retry-After`` is
+    honoured in full up to wrapkit's ``max_retry_after``. A longer one, or any
+    other status, is not retried.
+
+    Args:
+        resp (requests.Response): The answer.
+
+    Returns:
+        float | None: Seconds to wait, or ``None``.
+    """
+    if resp.status_code != 429:  # ruff: ignore[magic-value-comparison] - HTTP 429
+        return None
+    policy = RetryPolicy()
+    header = resp.headers.get("Retry-After")
+    if policy.gives_up(429, header):
+        return None
+    seconds = policy.retry_after(429, header)
+    return _BLOCK_SECONDS if seconds is None else seconds
+
+
 def _error_text(resp: requests.Response) -> str:
     """
     Extract a short message from a failed HTTP answer.
@@ -1062,12 +1114,17 @@ class GIE:
             publishes once a day (19:30 CET, with a second pass at 23:00), so
             the 12-hour default rarely serves stale data.
         timeout (float): Per-request timeout in seconds.
-        requests_per_second (float | None): Client-side throttle for network
-            requests (cache hits are never throttled). GIE blocks a key for
-            60 s after 60 calls in a minute; the 0.9/s default stays below.
-            ``None`` disables it.
+        requests_per_second (float | None): Client-side rate for network
+            requests (cache hits never wait). GIE allows 60 calls a minute
+            (:data:`RATE_LIMIT`) and blocks the IP address for 60 s after a
+            breach; the 0.9/s default stays below. A slower rate is allowed;
+            ``None`` (or ``0``) means the limit's one call a second and
+            cannot turn the throttle off. Every client in the process shares
+            one budget for AGSI+, ALSI and IIP.
         max_retries (int): Retries after a 429/5xx answer or a dropped
-            connection, with exponential back-off.
+            connection. A 429 is retried after the server's ``Retry-After``
+            or, without one, after GIE's 60-second block; 5xx answers and
+            dropped connections back off exponentially.
         session (requests.Session | None): Optional pre-configured session,
             used as passed (the key is added per request, not to the session).
     """
@@ -1093,7 +1150,10 @@ class GIE:
                 disable disk caching.
             cache_ttl_hours (float): Freshness window for cached answers.
             timeout (float): Per-request timeout in seconds.
-            requests_per_second (float | None): Network-request throttle.
+            requests_per_second (float | None): Network-request rate; at
+                most :data:`RATE_LIMIT`, ``None`` for the limit's rate. A
+                faster rate makes wrapkit's throttle raise
+                :class:`RateLimitError`.
             max_retries (int): Retries for 429/5xx answers and transport errors.
             session (requests.Session | None): Optional pre-built HTTP session.
         """
@@ -1105,14 +1165,19 @@ class GIE:
         self.cache_dir = resolve_cache_dir(cache_dir, _PACKAGE)
         self._cache = DiskCache(self.cache_dir, cache_ttl_hours * 3600.0, logger=_log)
         self.timeout = timeout
-        # A 429 locks the key for 60 s, so let a Retry-After of up to a
-        # minute (and the back-off) wait that long.
-        self._policy = RetryPolicy(max_retries=max_retries, max_wait=65.0)
+        # 429s are handled in _request (GIE blocks for 60 s, which wrapkit's
+        # back-off would not wait out); wrapkit retries the 5xx answers.
+        self._max_retries = max_retries
+        self._policy = RetryPolicy(
+            max_retries=max_retries, statuses=frozenset({500, 502, 503, 504})
+        )
         if session is None:
             session = requests.Session()
             session.headers["User-Agent"] = _USER_AGENT
         self.session = session
-        self._throttle = Throttle(requests_per_second, _log)
+        self._throttle = Throttle(
+            requests_per_second, _log, limit=RATE_LIMIT, key=_THROTTLE_KEY
+        )
         # Per-process memo of the company listings, by platform.
         self._listings: dict[str, list[dict[str, Any]]] = {}
 
@@ -1155,7 +1220,7 @@ class GIE:
 
         Serves a fresh cached answer when one exists; otherwise calls the API
         with the key in the ``x-key`` header (retrying 429/5xx answers and
-        dropped connections), turns an error into a short, key-free message
+        dropped connections, every attempt through the throttle), turns an error into a short, key-free message
         and caches the answer.
 
         Args:
@@ -1179,22 +1244,35 @@ class GIE:
         if hit:
             return payload
         _log.debug("GET %s %s", label, loggable(params, ()))
-        try:
-            resp = get_with_retries(
-                self.session,
-                url,
-                policy=self._policy,
-                throttle=self._throttle,
-                logger=_log,
-                label=label,
-                params=list(params),
-                headers={_KEY_HEADER: key},
-                timeout=self.timeout,
+        for attempt in range(1, self._max_retries + 2):
+            try:
+                resp = get_with_retries(
+                    self.session,
+                    url,
+                    policy=self._policy,
+                    throttle=self._throttle,
+                    logger=_log,
+                    label=label,
+                    params=list(params),
+                    headers={_KEY_HEADER: key},
+                    timeout=self.timeout,
+                )
+            except requests.RequestException as exc:
+                # The context is dropped: the redacted text is all that leaves.
+                msg = _REDACT.redact(f"GIE request to {label} failed: {exc}")
+                raise RuntimeError(msg) from None
+            wait = _block_wait(resp)
+            if wait is None or attempt > self._max_retries:
+                break
+            _log.warning(
+                "GIE answered %s with 429 (rate limit); retrying in %.0fs "
+                "(attempt %d/%d)",
+                label,
+                wait,
+                attempt + 1,
+                self._max_retries + 1,
             )
-        except requests.RequestException as exc:
-            # The context is dropped: the redacted text is all that leaves.
-            msg = _REDACT.redact(f"GIE request to {label} failed: {exc}")
-            raise RuntimeError(msg) from None
+            time.sleep(wait)
         if resp.status_code >= 400:  # ruff: ignore[magic-value-comparison] - HTTP error statuses
             msg = _REDACT.redact(
                 f"GIE API error (HTTP {resp.status_code}) for {label}: {_error_text(resp)}"

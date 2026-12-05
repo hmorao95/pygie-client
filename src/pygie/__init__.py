@@ -13,6 +13,9 @@ Exports:
     DATASETS: The datasets known by short key.
     BASE_URLS: Root of each platform's API.
     KEY_ENV: Environment variable read for the API key (``GIE_API_KEY``).
+    RATE_LIMIT: GIE's request limit (60 calls a minute), which the client
+        enforces.
+    RateLimitError: Raised when a client is asked for a faster rate.
     DEFAULT_CACHE_DIR: Default ``cache_dir`` (``~/.cache/pygie``); pass
         ``cache_dir=None`` instead to turn the on-disk cache off.
     main: Entry point for the ``python-fire`` command-line interface.
@@ -26,7 +29,9 @@ from pygie.core import (
     DEFAULT_CACHE_DIR,
     GIE,
     KEY_ENV,
+    RATE_LIMIT,
     Dataset,
+    RateLimitError,
     main,
 )
 
@@ -36,6 +41,8 @@ __all__ = [
     "DEFAULT_CACHE_DIR",
     "GIE",
     "KEY_ENV",
+    "RATE_LIMIT",
     "Dataset",
+    "RateLimitError",
     "main",
 ]

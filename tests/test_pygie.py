@@ -27,6 +27,7 @@ import polars as pl
 import pytest
 import requests
 
+import pygie
 from pygie import DATASETS, GIE, KEY_ENV, core
 
 if TYPE_CHECKING:
@@ -715,7 +716,7 @@ def _session_client(
     api_key: str | None = _KEY,
     **kwargs: Any,
 ) -> GIE:
-    """Build a client on a fake session, without throttling."""
+    """Build a client on a fake session (the throttle sleeps instantly)."""
     return GIE(
         api_key=api_key,
         cache_dir=tmp_path,
@@ -819,22 +820,143 @@ def test_http_error_shapes() -> None:
         gie._request("iip")
 
 
+def _count_turns(gie: GIE, monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """Record each wait on the client's throttle, without sleeping."""
+    turns: list[float] = []
+    monkeypatch.setattr(gie._throttle, "wait", lambda: turns.append(1.0))
+    return turns
+
+
+def _limited(retry_after: str | None = None) -> FakeResponse:
+    """A 429 'too many requests' answer, with a Retry-After if given."""
+    resp = FakeResponse(429, {"message": "Too Many Requests"})
+    if retry_after is not None:
+        resp.headers["Retry-After"] = retry_after
+    return resp
+
+
 def test_retries_on_rate_limit(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A 429 'too many requests' is waited out and retried."""
+    """A 429 with Retry-After is waited out in full and retried through the throttle."""
     sleeps: list[float] = []
-    monkeypatch.setattr("wrapkit.http.time.sleep", sleeps.append)
-    limited = FakeResponse(429, {"message": "Too Many Requests"})
-    limited.headers["Retry-After"] = "60"
-    session = FakeSession(limited, FakeResponse(200, {"data": []}))
+    monkeypatch.setattr("pygie.core.time.sleep", sleeps.append)
+    session = FakeSession(_limited("90"), FakeResponse(200, {"data": []}))
     gie = _session_client(session, max_retries=2)
+    turns = _count_turns(gie, monkeypatch)
     assert gie._request("agsi") == {"data": []}
+    assert sleeps == [90.0]
+    assert len(turns) == 2
+
+
+def test_rate_limit_without_retry_after_waits_out_the_block(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A bare 429 waits GIE's 60-second block, not a short back-off."""
+    sleeps: list[float] = []
+    monkeypatch.setattr("pygie.core.time.sleep", sleeps.append)
+    session = FakeSession(_limited(), _limited(), FakeResponse(200, {"data": []}))
+    gie = _session_client(session, max_retries=2)
+    turns = _count_turns(gie, monkeypatch)
+    assert gie._request("alsi") == {"data": []}
+    assert sleeps == [60.0, 60.0]
+    assert len(turns) == 3
+
+
+def test_rate_limit_not_retried_past_the_budget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Retries end at max_retries, or at once for a Retry-After over 120 s."""
+    sleeps: list[float] = []
+    monkeypatch.setattr("pygie.core.time.sleep", sleeps.append)
+    session = FakeSession(_limited(), _limited(), _limited("600"))
+    gie = _session_client(session, max_retries=1)
+    turns = _count_turns(gie, monkeypatch)
+    with pytest.raises(RuntimeError, match=r"HTTP 429"):
+        gie._request("iip")
     assert sleeps == [60.0]
+    with pytest.raises(RuntimeError, match=r"HTTP 429"):
+        gie._request("iip")
+    assert sleeps == [60.0]
+    assert session.responses == []
+    assert len(turns) == 3
+
+
+def test_server_errors_retry_through_the_throttle(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A 5xx retry waits on the throttle again; a cache hit does not."""
+    monkeypatch.setattr("wrapkit.http._jitter", lambda: 1.0)
+    session = FakeSession(FakeResponse(503), FakeResponse(200, {"data": []}))
+    gie = GIE(
+        api_key=_KEY,
+        cache_dir=None,
+        session=cast("requests.Session", session),
+        max_retries=1,
+    )
+    turns = _count_turns(gie, monkeypatch)
+    assert gie._request("agsi") == {"data": []}
+    assert len(turns) == 2
+    assert len(session.calls) == 2
+
+
+def test_cache_hits_skip_the_throttle(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only network requests wait on the throttle."""
+    session = FakeSession(FakeResponse(200, {"data": []}))
+    gie = _session_client(session, tmp_path)
+    turns = _count_turns(gie, monkeypatch)
+    gie._request("agsi")
+    gie._request("agsi")
+    assert len(turns) == 1
+
+
+def test_every_page_waits_on_the_throttle(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Paging sends one throttled request per page."""
+    session = FakeSession(
+        FakeResponse(200, {"last_page": 2, "data": [{"a": "1"}]}),
+        FakeResponse(200, {"last_page": 2, "data": [{"a": "2"}]}),
+    )
+    gie = _session_client(session)
+    turns = _count_turns(gie, monkeypatch)
+    assert gie._pages("agsi", "", []) == [{"a": "1"}, {"a": "2"}]
+    assert len(turns) == 2
+
+
+def test_rate_limit_is_gies_published_limit() -> None:
+    """RATE_LIMIT states 60 calls a minute and where GIE says so."""
+    assert pygie.RATE_LIMIT.per_minute == 60
+    assert pygie.RATE_LIMIT.interval == pytest.approx(1.0)
+    assert "GIE_API_documentation" in pygie.RATE_LIMIT.source
+    assert "2026-12-05" in pygie.RATE_LIMIT.source
 
 
 def test_default_throttle_stays_under_sixty_a_minute() -> None:
-    """The default throttle keeps more than a second between calls."""
+    """The default rate (0.9 a second) is slower than the limit."""
     gie = GIE(api_key=_KEY, cache_dir=None)
-    assert gie._throttle.interval > 1.0
+    assert gie._throttle.interval == pytest.approx(1 / 0.9)
+    assert gie._throttle.limit is pygie.RATE_LIMIT
+
+
+@pytest.mark.parametrize("rate", [None, 0])
+def test_throttle_cannot_be_turned_off(rate: float | None) -> None:
+    """None or 0 means the limit's own rate: one call a second."""
+    gie = GIE(api_key=_KEY, cache_dir=None, requests_per_second=rate)
+    assert gie._throttle.interval == pytest.approx(1.0)
+
+
+def test_slower_rate_allowed_faster_rate_rejected() -> None:
+    """A slower rate is kept; one above 60 a minute raises RateLimitError."""
+    slow = GIE(api_key=_KEY, cache_dir=None, requests_per_second=0.5)
+    assert slow._throttle.interval == pytest.approx(2.0)
+    with pytest.raises(pygie.RateLimitError, match=r"every 1 s"):
+        GIE(api_key=_KEY, cache_dir=None, requests_per_second=2)
+
+
+def test_platforms_and_clients_share_one_budget() -> None:
+    """GIE counts calls per IP, so every client shares one throttle history."""
+    one = GIE(api_key=_KEY, cache_dir=None)
+    two = GIE(api_key="another-key-123456", cache_dir=None, requests_per_second=0.5)
+    assert one._throttle._state is two._throttle._state
 
 
 # --------------------------------------------------------------------------- #

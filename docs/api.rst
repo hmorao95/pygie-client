@@ -38,6 +38,15 @@ Constants
    Root of each platform's API: ``https://agsi.gie.eu/api``,
    ``https://alsi.gie.eu/api`` and ``https://iip.gie.eu/api``.
 
+.. data:: pygie.RATE_LIMIT
+
+   GIE's request limit: 60 calls a minute, counted per IP address across
+   AGSI+, ALSI and IIP (API documentation, section 7.3). The client never
+   exceeds it.
+
+.. autoexception:: pygie.RateLimitError
+   :no-members:
+
 .. data:: pygie.KEY_ENV
 
    ``GIE_API_KEY``: the environment variable read for the API key
