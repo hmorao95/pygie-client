@@ -15,6 +15,10 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ### Changed
 
+- README: the licence section is now "Data and terms". It says the MIT
+  License covers the code only, not the data, and gives the provider's
+  terms (read 5 December 2026), the credit wording and the restrictions
+  that matter.
 - The client now enforces GIE's limit. `requests_per_second=None` (or `0`)
   no longer turns the throttle off: it means the limit's one call a second.
   A rate above it raises `RateLimitError` when the client is built. The

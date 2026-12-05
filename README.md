@@ -361,14 +361,27 @@ of using the API. For example:
 >
 > Source: GIE Inside Information Platform (IIP), https://iip.gie.eu/
 
-## Data source & license
+## Data and terms
+
+The MIT License covers this code only, not the data. The code is MIT (see
+[LICENSE](https://github.com/hmorao95/gie-api/blob/main/LICENSE)).
 
 Data: [Gas Infrastructure Europe (GIE)](https://www.gie.eu/), AGSI+, ALSI and
 IIP transparency platforms, reported by the storage, LNG and transmission
-system operators under EU REMIT. GIE provides the data free of charge, for
-information only and without warranty; see the platforms' terms and their
-attribution rules before redistributing extracts. Data questions go to
-transparency@gie.eu, API questions to api@gie.eu.
+system operators under EU REMIT. The API pages of
+[AGSI+](https://agsi.gie.eu/account), [ALSI](https://alsi.gie.eu/account) and
+[IIP](https://iip.gie.eu/account) (read 5 December 2026) say:
 
-This wrapper code is released under the MIT License. It is an independent
-project and is not affiliated with or endorsed by GIE.
+- the data may be used or repackaged in any way;
+- naming GIE as the source is mandatory; at minimum a mention of GIE, AGSI,
+  ALSI or IIP, as applicable (examples under Citation above);
+- without that credit, GIE can deactivate the API key.
+
+The [AGSI+ disclaimer](https://agsi.gie.eu/disclaimer) says the data are
+provided free of charge, for information only and without warranty. GIE
+publishes no other licence: the platforms' "Terms of Use" link leads to its
+privacy policy. Data questions go to transparency@gie.eu, API questions to
+api@gie.eu.
+
+This wrapper is an independent project and is not affiliated with or endorsed
+by GIE.
