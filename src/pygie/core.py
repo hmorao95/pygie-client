@@ -55,9 +55,9 @@ Example:
     >>> gie.update_csv("storage_es.csv", "storage", country="ES", level="facility")
 
 Command line:
-    gie-api facilities --dataset lng --country ES
-    gie-api storage --country "ES;FR" --start 2024 --out storage.csv
-    gie-api update-csv lng_es.csv lng --country ES --level facility --tidy
+    pygie-client facilities --dataset lng --country ES
+    pygie-client storage --country "ES;FR" --start 2024 --out storage.csv
+    pygie-client update-csv lng_es.csv lng --country ES --level facility --tidy
 """
 
 from __future__ import annotations
@@ -112,7 +112,7 @@ __all__ = [
 _PACKAGE = "pygie"
 
 # Distribution name, for the polars install hint.
-_DIST = "gie-api"
+_DIST = "pygie-client"
 
 #: Root of each platform's API.
 BASE_URLS: dict[str, str] = {
@@ -134,7 +134,9 @@ _KEY_HEADER = "x-key"
 _REGISTER_URL = "https://agsi.gie.eu/account"
 
 # Browser-like User-Agent naming this project.
-_USER_AGENT = user_agent("gie-api", "0.1", "https://github.com/hmorao95/gie-api")
+_USER_AGENT = user_agent(
+    "pygie-client", "0.1", "https://github.com/hmorao95/pygie-client"
+)
 
 # Rows per page; the documented maximum of ``size``.
 _PAGE_SIZE = 300
@@ -2718,7 +2720,7 @@ def main() -> None:
     """
     run(
         _Cli,
-        name="gie-api",
+        name="pygie-client",
         logger=_log,
         expected=(ValueError, RuntimeError, requests.RequestException),
         bool_flags=_BOOL_FLAGS,

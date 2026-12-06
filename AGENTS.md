@@ -5,7 +5,7 @@ may find it useful too.
 
 ## What this is
 
-`gie-api` (import package `pygie`) is a small, typed Python wrapper for the
+`pygie-client` (import package `pygie`) is a small, typed Python wrapper for the
 APIs of Gas Infrastructure Europe's transparency platforms: AGSI+ (daily gas
 storage inventories), ALSI (daily LNG terminal inventories and send-out), their
 unavailability reports and IIP (urgent market messages). It mirrors the design
@@ -44,7 +44,7 @@ HTTP 200 "access denied" answer) and the CLI commands.
 
 ```bash
 uv sync
-uv run gie-api --help
+uv run pygie-client --help
 ```
 
 Every API call needs a free personal key (register at agsi.gie.eu or
@@ -121,6 +121,14 @@ floor. CI sets `UV_PYTHON` to the same version for the job.
 - CLI tests drive fire directly: `fire.Fire(core._Cli, command=[...])`.
 - Add tests for every new behavior; keep coverage healthy.
 
+## Citation and data terms
+
+Keep `CITATION.cff` and the README citation in step with each release (the
+author e-mail is the GitHub no-reply address), and keep the README "Data and
+terms" section true: the MIT License covers the code only, GIE's API terms and
+credit line are stated, and nothing that GIE's terms forbid redistributing is
+committed or shipped in the package.
+
 ## Git and releases
 
 - Work on a branch (`feature/…`, `fix/…`, `chore/…`), open a PR, and squash-merge
@@ -130,6 +138,8 @@ floor. CI sets `UV_PYTHON` to the same version for the job.
   version; bump the version in `pyproject.toml`, `CITATION.cff`, the README
   citation and `uv.lock` (`uv lock`); commit, push, wait for CI; then
   `git tag -a vX.Y.Z` and `gh release create vX.Y.Z`.
-- Releases are GitHub releases only: the package is not on PyPI (it depends on
-  wrapkit by git tag), so a GitHub release does **not** publish anywhere.
-  `.github/workflows/publish.yml` runs only by hand.
+- The package is published to PyPI as `pygie-client`: publishing a GitHub release
+  runs `.github/workflows/publish.yml` (uv build + `uv publish` via PyPI
+  Trusted Publishing, no token; environment `pypi`), which first checks that
+  the tag, `pyproject.toml` and `CITATION.cff` versions agree. It can also be
+  run by hand (`workflow_dispatch`).

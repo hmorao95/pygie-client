@@ -1,15 +1,15 @@
-"""Sphinx configuration for the gie-api documentation site."""
+"""Sphinx configuration for the pygie-client documentation site."""
 
 from __future__ import annotations
 
 from importlib import metadata
 
-project = "gie-api"
+project = "pygie-client"
 author = "Hugo Morão"
 copyright = "2026, Hugo Morão"  # noqa: A001 - Sphinx requires this global name
 
 try:
-    release = metadata.version("gie-api")
+    release = metadata.version("pygie-client")
 except metadata.PackageNotFoundError:  # pragma: no cover - not installed
     release = "0.0.0"
 version = release
@@ -38,8 +38,8 @@ intersphinx_mapping = {
 }
 
 html_theme = "pydata_sphinx_theme"
-html_title = "gie-api"
+html_title = "pygie-client"
 html_theme_options = {
-    "github_url": "https://github.com/hmorao95/gie-api",
+    "github_url": "https://github.com/hmorao95/pygie-client",
     "navigation_with_keys": True,
 }

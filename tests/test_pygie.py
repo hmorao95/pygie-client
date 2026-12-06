@@ -635,7 +635,7 @@ def test_repr_hides_key() -> None:
     assert _KEY not in repr(gie)
     assert repr(gie).endswith("api_key=set)")
     assert repr(GIE(api_key="")).endswith("api_key=unset)")
-    assert "gie-api" in str(gie.session.headers["User-Agent"])
+    assert "pygie-client" in str(gie.session.headers["User-Agent"])
     # The key is sent per request, never stored on the session.
     assert _KEY not in json.dumps(dict(gie.session.headers))
 
@@ -1265,7 +1265,7 @@ def test_polars_missing_gives_hint(
 ) -> None:
     """Without polars the error names the extra to install."""
     monkeypatch.setitem(sys.modules, "polars", None)
-    with pytest.raises(ImportError, match=r"gie-api\[polars\]"):
+    with pytest.raises(ImportError, match=r"pygie-client\[polars\]"):
         client.storage("ES", as_polars=True)
 
 
@@ -1668,7 +1668,7 @@ def test_main_error_exit_without_key(
 ) -> None:
     """With no key the CLI exits 1 with a one-line hint."""
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(sys, "argv", ["gie-api", "storage", "--country", "ES"])
+    monkeypatch.setattr(sys, "argv", ["pygie-client", "storage", "--country", "ES"])
     with pytest.raises(SystemExit) as excinfo:
         core.main()
     assert excinfo.value.code == 1
@@ -1700,7 +1700,7 @@ def test_main_never_prints_the_key(
         sys,
         "argv",
         [
-            "gie-api",
+            "pygie-client",
             "lng",
             "--country",
             "ES",
@@ -1729,7 +1729,7 @@ def test_main_runs_and_logs_to_file(
         sys,
         "argv",
         [
-            "gie-api",
+            "pygie-client",
             "storage",
             "--country",
             "PT",

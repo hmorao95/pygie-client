@@ -1,12 +1,13 @@
-# gie-api
+# pygie-client
 
-[![CI](https://github.com/hmorao95/gie-api/actions/workflows/ci.yml/badge.svg)](https://github.com/hmorao95/gie-api/actions/workflows/ci.yml)
+[![Tests](https://github.com/hmorao95/pygie-client/actions/workflows/ci.yml/badge.svg)](https://github.com/hmorao95/pygie-client/actions/workflows/ci.yml)
+[![PyPI](https://img.shields.io/pypi/v/pygie-client.svg)](https://pypi.org/project/pygie-client/)
 [![Python](https://img.shields.io/badge/python-3.12%2B-blue.svg)](https://www.python.org/downloads/)
 [![uv](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/uv/main/assets/badge/v0.json)](https://github.com/astral-sh/uv)
 [![Ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
 [![Checked with mypy](https://img.shields.io/badge/mypy-checked-2a6db2.svg)](https://mypy-lang.org/)
-[![Keep a Changelog](https://img.shields.io/badge/changelog-Keep%20a%20Changelog-orange.svg)](CHANGELOG.md)
-[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
+![Keep a Changelog](https://img.shields.io/badge/changelog-Keep%20a%20Changelog-orange.svg)
+![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)
 
 A small, typed Python wrapper for the APIs of Gas Infrastructure Europe's
 [transparency platforms](https://www.gie.eu/transparency-platform/):
@@ -64,27 +65,26 @@ environment only, never from a flag, so it stays out of your shell history.
 
 ## Quickstart
 
-You need [git](https://git-scm.com/downloads) and
-[uv](https://docs.astral.sh/uv/) installed.
+Install from PyPI (Python 3.12 or newer):
 
 ```bash
-git clone https://github.com/hmorao95/gie-api.git
-cd gie-api
-uv sync
-
-# The LNG terminals in Spain
-uv run gie-api facilities --dataset lng --country ES
-
-# Daily gas storage in Spain, France and Portugal since 2022, saved to outputs/storage.csv
-uv run gie-api storage --country "ES;FR;PT" --start 2022 --out storage.csv
+uv add pygie-client               # in a uv project
+pip install pygie-client          # or with pip
+uv add "pygie-client[polars]"     # with polars output
 ```
 
-A bare output filename is written into the repo's `outputs/` folder (its
-contents are gitignored). Pass a path with a directory to write elsewhere.
+Then, in a uv project (after `pip install`, drop the `uv run`):
 
-The package is not on PyPI. It depends on
-[wrapkit](https://github.com/hmorao95/wrapkit), which is installed from GitHub
-by tag, so install it from a clone (as above) or from GitHub.
+```bash
+# The LNG terminals in Spain
+uv run pygie-client facilities --dataset lng --country ES
+
+# Daily gas storage in Spain, France and Portugal since 2022, saved to outputs/storage.csv
+uv run pygie-client storage --country "ES;FR;PT" --start 2022 --out storage.csv
+```
+
+A bare output filename is written into an `outputs/` folder in the current
+directory. Pass a path with a directory to write elsewhere.
 
 ## Usage from Python
 
@@ -222,7 +222,7 @@ Rows are sorted by the entity and variable, then `date`.
 
 ### Polars
 
-With the extra installed (`gie-api[polars]`), `as_polars=True` on `storage`,
+With the extra installed (`pygie-client[polars]`), `as_polars=True` on `storage`,
 `lng`, `unavailability` and `umm` returns a `polars.DataFrame`.
 
 ### Incremental updates
@@ -241,23 +241,23 @@ delta = gie.new_observations("storage_es.csv", "storage", country="ES", start="2
 
 ## Command line
 
-Every method of the CLI is a subcommand; run `uv run gie-api --help`.
+Every method of the CLI is a subcommand; run `uv run pygie-client --help`.
 
 ```bash
-uv run gie-api datasets
-uv run gie-api companies --dataset storage --country "ES;PT"
-uv run gie-api facilities --dataset lng --country ES
+uv run pygie-client datasets
+uv run pygie-client companies --dataset storage --country "ES;PT"
+uv run pygie-client facilities --dataset lng --country ES
 
-uv run gie-api storage --start 2024                       # EU aggregate
-uv run gie-api storage --country "ES;FR;PT" --start 2022 --out storage.csv
-uv run gie-api storage --country ES --level facility --start 2024 --tidy --out es.parquet
-uv run gie-api lng --country ES --level facility --start 2024-01 --out lng_es.xlsx
-uv run gie-api lng --region ai --start 2024
+uv run pygie-client storage --start 2024                       # EU aggregate
+uv run pygie-client storage --country "ES;FR;PT" --start 2022 --out storage.csv
+uv run pygie-client storage --country ES --level facility --start 2024 --tidy --out es.parquet
+uv run pygie-client lng --country ES --level facility --start 2024-01 --out lng_es.xlsx
+uv run pygie-client lng --region ai --start 2024
 
-uv run gie-api unavailability --dataset lng --country ES --kind unplanned --start 2024
-uv run gie-api umm --published 2025-02 --balancing-zone PVB --out umm.json
+uv run pygie-client unavailability --dataset lng --country ES --kind unplanned --start 2024
+uv run pygie-client umm --published 2025-02 --balancing-zone PVB --out umm.json
 
-uv run gie-api update-csv storage_es.csv storage --country ES --level company --start 2016
+uv run pygie-client update-csv storage_es.csv storage --country ES --level company --start 2016
 ```
 
 Arguments that take several countries separate them with `;`. `--out` picks
@@ -284,10 +284,10 @@ On the command line, two flags work with any command (before or after it):
 
 ```bash
 # Colored log lines on stderr; stdout keeps only the command's output
-uv run gie-api storage --country ES --start 2024 --log-level info
+uv run pygie-client storage --country ES --start 2024 --log-level info
 
 # Also append a full DEBUG log with timestamps (bare names go to outputs/)
-uv run gie-api update-csv es.csv storage --country ES --log-file gie.log
+uv run pygie-client update-csv es.csv storage --country ES --log-file gie.log
 ```
 
 `--log-level` takes `debug`, `info`, `warning` (the default, which keeps the
@@ -324,10 +324,10 @@ it if needed).
 
 ## Citation
 
-If you use this wrapper, please cite it (see [CITATION.cff](https://github.com/hmorao95/gie-api/blob/main/CITATION.cff)):
+If you use this wrapper, please cite it (see `CITATION.cff`):
 
-> Morão, H. (2026). *gie-api* (v0.3.0) [Software].
-> https://github.com/hmorao95/gie-api
+> Morão, H. (2026). *pygie-client* (v0.3.0) [Software].
+> https://github.com/hmorao95/pygie-client
 
 **You must also credit GIE as the source of the data**, which is a condition
 of using the API. For example:
@@ -341,7 +341,7 @@ of using the API. For example:
 ## Data and terms
 
 The MIT License covers this code only, not the data. The code is MIT (see
-[LICENSE](https://github.com/hmorao95/gie-api/blob/main/LICENSE)).
+`LICENSE`).
 
 Data: [Gas Infrastructure Europe (GIE)](https://www.gie.eu/), AGSI+, ALSI and
 IIP transparency platforms, reported by the storage, LNG and transmission

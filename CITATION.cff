@@ -1,6 +1,6 @@
 cff-version: 1.2.0
 message: "If you use this software, please cite it using these metadata."
-title: "gie-api"
+title: "pygie-client"
 abstract: >-
   A small Python wrapper for the APIs of Gas Infrastructure Europe's transparency platforms that fetches AGSI+ daily gas storage inventories, ALSI daily LNG terminal inventories and send-out, their unavailability reports and IIP urgent market messages into typed, optionally tidy pandas or polars DataFrames, with incremental CSV updates and a command-line interface.
 type: software
@@ -11,8 +11,8 @@ authors:
 version: "0.3.0"
 date-released: "2026-11-18"
 license: MIT
-repository-code: "https://github.com/hmorao95/gie-api"
-url: "https://github.com/hmorao95/gie-api"
+repository-code: "https://github.com/hmorao95/pygie-client"
+url: "https://github.com/hmorao95/pygie-client"
 keywords:
   - gie
   - agsi

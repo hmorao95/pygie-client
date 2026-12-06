@@ -1,4 +1,4 @@
-# gie-api
+# pygie-client
 
 A small, typed Python wrapper for the APIs of GIE's transparency platforms:
 AGSI+ gas storage, ALSI LNG terminals, their unavailability reports and IIP
