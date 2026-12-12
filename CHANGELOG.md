@@ -40,6 +40,12 @@ and this project adheres to [Semantic Versioning](https://semver.org).
   [v0.3.1](https://github.com/hmorao95/wrapkit/releases/tag/v0.3.1) (was
   v0.2.9), for its enforced rate limits (`RateLimit`, a throttle shared by
   key) and a `Retry-After` honoured in full.
+- Pre-commit hooks are pinned to commit SHAs and also check `pyproject.toml`,
+  the lockfile and the GitHub workflows (validate-pyproject, uv-lock, zizmor,
+  actionlint, check-github-workflows).
+- `CLAUDE.md` now only points to `AGENTS.md`, which gains guidance on writing
+  for human readers and on code review. An `.editorconfig` and a
+  pull-request template are added.
 
 ### Removed
 
@@ -58,6 +64,13 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 - A cached answer whose file time is ahead of the clock is now fetched again
   instead of being served as fresh (wrapkit v0.2.10).
+
+### Security
+
+- GitHub Actions are pinned to commit SHAs, checkouts no longer keep the
+  token, workflows default to read-only permissions (write access only in
+  the job that needs it), and Dependabot waits seven days before proposing
+  a new release.
 
 ## [0.2.0] - 2026-11-18
 
