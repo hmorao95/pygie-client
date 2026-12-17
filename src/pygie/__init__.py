@@ -3,9 +3,10 @@ Public package interface for :mod:`pygie`.
 
 This package wraps the APIs of GIE's transparency platforms: AGSI+ (daily gas
 storage inventories), ALSI (daily LNG terminal inventories and send-out), their
-unavailability reports, and IIP (urgent market messages). The implementation
-lives in :mod:`pygie.core`; the names most callers need are re-exported here,
-so ``from pygie import GIE`` is enough.
+unavailability reports, and IIP (urgent market messages). The client lives in
+:mod:`pygie.client`, the dataset registry in :mod:`pygie.datasets` and the
+command line in :mod:`pygie.cli`; the names most callers need are re-exported
+here, so ``from pygie import GIE`` is enough.
 
 Exports:
     GIE: The client for listing operators and downloading the data.
@@ -21,16 +22,12 @@ Exports:
 
 from __future__ import annotations
 
-from pygie.core import (
-    BASE_URLS,
-    DATASETS,
-    GIE,
-    KEY_ENV,
-    RATE_LIMIT,
-    Dataset,
-    RateLimitError,
-    main,
-)
+from pygie.cli import main
+from pygie.client import GIE, KEY_ENV, RATE_LIMIT
+from pygie.datasets import BASE_URLS, DATASETS, Dataset
+from pygie.exceptions import RateLimitError
+
+__version__ = "0.3.0"
 
 __all__ = [
     "BASE_URLS",

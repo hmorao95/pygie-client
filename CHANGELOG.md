@@ -50,6 +50,13 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 - `CLAUDE.md` now only points to `AGENTS.md`, which gains guidance on writing
   for human readers and on code review. An `.editorconfig` and a
   pull-request template are added.
+- Code moved to the standard wrapper layout: `core.py` is split into
+  `cli.py` (the Fire CLI and `main`, plus a new `cli` entry point),
+  `client.py` (`GIE`, `KEY_ENV`, `RATE_LIMIT`), `exceptions.py`
+  (`RateLimitError`), `datasets.py` (`Dataset`, `DATASETS`, `BASE_URLS`),
+  `queries.py` and `frames.py`; `__version__` is defined in
+  `pygie/__init__.py`. The `pygie-client` console script now targets
+  `pygie.cli:cli`. Public imports from `pygie` are unchanged.
 
 ### Removed
 

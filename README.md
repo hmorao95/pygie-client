@@ -1,11 +1,13 @@
 # pygie-client
 
 [![Tests](https://github.com/hmorao95/pygie-client/actions/workflows/ci.yml/badge.svg)](https://github.com/hmorao95/pygie-client/actions/workflows/ci.yml)
+[![Docs](https://github.com/hmorao95/pygie-client/actions/workflows/docs.yml/badge.svg)](https://github.com/hmorao95/pygie-client/actions/workflows/docs.yml)
 [![PyPI](https://img.shields.io/pypi/v/pygie-client.svg)](https://pypi.org/project/pygie-client/)
 [![Python](https://img.shields.io/badge/python-3.12%2B-blue.svg)](https://www.python.org/downloads/)
 [![uv](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/uv/main/assets/badge/v0.json)](https://github.com/astral-sh/uv)
 [![Ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
 [![Checked with mypy](https://img.shields.io/badge/mypy-checked-2a6db2.svg)](https://mypy-lang.org/)
+[![zizmor](https://img.shields.io/badge/%F0%9F%8C%88-zizmor-white?labelColor=white)](https://zizmor.sh/)
 ![Keep a Changelog](https://img.shields.io/badge/changelog-Keep%20a%20Changelog-orange.svg)
 ![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)
 
@@ -294,6 +296,48 @@ uv run pygie-client update-csv es.csv storage --country ES --log-file gie.log
 CLI quiet) or `error`. When a command fails, the full traceback goes to the log
 (visible with `--log-level debug`, always kept in `--log-file`).
 
+## Layout
+
+<!-- docs-layout-start -->
+
+The package follows the [layout shared by every wrapkit-based
+wrapper](https://github.com/hmorao95/wrapkit#wrapper-layout): `client.py` is
+the only module that makes HTTP requests and `cli.py` holds the command line
+and its entry point `pygie.cli:cli`.
+
+```text
+src/pygie/
+  __init__.py         Public package interface for `pygie`.
+  __main__.py         Run the command-line interface as `python -m pygie`.
+  cli.py              Command-line interface for `pygie`, built with
+                      python-fire.
+  client.py           Client and helpers for GIE's transparency platforms:
+                      AGSI+, ALSI and IIP.
+  datasets.py         The registry of GIE datasets: what each one is and where
+                      it is served.
+  exceptions.py       Exception types raised by pygie.
+  frames.py           Build the frames the client returns from GIE's answers.
+  queries.py          Check the arguments callers give and build GIE's query
+                      parameters.
+tests/
+  conftest.py         Shared pytest fixtures.
+  fakes.py            Fakes and hand-made fixtures shared by the tests.
+  test_cli.py         Tests for pygie.cli; the network is faked throughout.
+  test_client.py      Tests for pygie.client; the network is faked throughout.
+  test_datasets.py    Tests for pygie.datasets: the dataset registry.
+  test_exceptions.py  Tests for pygie.exceptions.
+  test_frames.py      Tests for pygie.frames.
+  test_init.py        Tests for the package interface: exports and versions.
+  test_live.py        Live smoke test against the real GIE APIs (run with -m
+                      live).
+  test_main.py        Tests for python -m pygie.
+  test_queries.py     Tests for pygie.queries: argument checks and query
+                      parameters.
+docs/                 Sphinx site.
+```
+
+<!-- docs-layout-end -->
+
 ## Development
 
 ```bash
@@ -304,7 +348,7 @@ uv run pytest -m live       # one smoke test against the real API (needs GIE_API
 
 The test suite never touches the network. Its fixtures are hand-made from the
 response format in GIE's API manual (v013); see the docstring of
-`tests/test_pygie.py`.
+`tests/fakes.py`.
 
 Full quality gate (mirrors CI):
 

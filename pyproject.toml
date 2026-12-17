@@ -36,7 +36,9 @@ Issues = "https://github.com/hmorao95/pygie-client/issues"
 "Data source" = "https://www.gie.eu/transparency-platform/"
 
 [project.scripts]
-pygie-client = "pygie.core:main"
+# cli(), not main() directly: the console-script wrapper passes the entry
+# point's return value to sys.exit; cli() returns None and sets UTF-8 pipes.
+pygie-client = "pygie.cli:cli"
 
 [dependency-groups]
 dev = [

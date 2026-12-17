@@ -1,0 +1,890 @@
+"""Tests for pygie.client; the network is faked throughout."""
+
+from __future__ import annotations
+
+import json
+import logging
+import math
+import sys
+from pathlib import Path
+from typing import cast
+
+import pandas as pd
+import polars as pl
+import pytest
+import requests
+
+import pygie
+from fakes import (
+    BCN,
+    CTG,
+    ES,
+    ES_GROUP,
+    ES_LNG,
+    ES_LNG2,
+    FAKE_KEY,
+    FR,
+    FR_A,
+    FR_B,
+    MUG,
+    PT,
+    FakeGIE,
+    FakeResponse,
+    FakeSession,
+    count_turns,
+    limited,
+    series_queries,
+    session_client,
+)
+from pygie import GIE, KEY_ENV
+from pygie import client as client_module
+
+
+# --------------------------------------------------------------------------- #
+# Key handling and redaction
+# --------------------------------------------------------------------------- #
+def test_key_from_environment_and_argument(monkeypatch: pytest.MonkeyPatch) -> None:
+    """GIE_API_KEY wins over GIE_APIKEY; an explicit argument wins over both."""
+    monkeypatch.setenv("GIE_APIKEY", "cran-style-key-123456")
+    assert GIE()._key() == "cran-style-key-123456"
+    monkeypatch.setenv(KEY_ENV, f" {FAKE_KEY} ")
+    assert GIE()._key() == FAKE_KEY
+    assert GIE(api_key="explicit-key-0000")._key() == "explicit-key-0000"
+    # An explicit empty key means "no key", whatever the environment says.
+    with pytest.raises(ValueError, match="No GIE API key"):
+        GIE(api_key="")._key()
+
+
+def test_missing_key_fails_before_any_request() -> None:
+    """Without a key no request is sent; the message says how to get one."""
+    session = FakeSession()
+    gie = session_client(session, api_key=None)
+    with pytest.raises(
+        ValueError,
+        match=r"set the GIE_API_KEY environment variable.*agsi\.gie\.eu/account",
+    ):
+        gie.storage("ES")
+    assert session.calls == []
+
+
+def test_repr_hides_key() -> None:
+    """The repr says whether a key is set, never what it is."""
+    gie = GIE(api_key=FAKE_KEY)
+    assert FAKE_KEY not in repr(gie)
+    assert repr(gie).endswith("api_key=set)")
+    assert repr(GIE(api_key="")).endswith("api_key=unset)")
+    assert "pygie-client" in str(gie.session.headers["User-Agent"])
+    # The key is sent per request, never stored on the session.
+    assert FAKE_KEY not in json.dumps(dict(gie.session.headers))
+
+
+def test_key_is_redacted_from_logs(caplog: pytest.LogCaptureFixture) -> None:
+    """A registered key is masked in URLs, headers and messages of every HTTP logger."""
+    GIE(api_key=FAKE_KEY)  # registers the key with the filter
+    lines = [
+        (
+            "urllib3.connectionpool",
+            '%s://%s:%s "GET %s HTTP/1.1" 200 120',
+            ("https", "agsi.gie.eu", 443, f"/api?country=ES&key={FAKE_KEY}"),
+        ),
+        (
+            "urllib3.connectionpool",
+            "send: headers %s",
+            ({"x-key": FAKE_KEY, "User-Agent": "ua"},),
+        ),
+        (
+            "httpx",
+            "HTTP Request: GET %s",
+            (f"https://alsi.gie.eu/api?x-key={FAKE_KEY}",),
+        ),
+        ("pygie", "leak %s", (FAKE_KEY,)),
+    ]
+    for name, fmt, args in lines:
+        with caplog.at_level(logging.DEBUG, logger=name):
+            logging.getLogger(name).debug(fmt, *args)
+    assert FAKE_KEY not in caplog.text
+    assert "key=***" in caplog.text
+    assert "'x-key': '***'" in caplog.text
+    assert "leak ***" in caplog.text
+    # An unregistered key is still masked after "key=" in a URL.
+    assert client_module._REDACT.redact(
+        "https://agsi.gie.eu/api?key=other123&page=1"
+    ) == ("https://agsi.gie.eu/api?key=***&page=1")
+
+
+def test_request_sends_key_header_and_always_asks_the_api() -> None:
+    """The key goes in the x-key header only; a repeat asks the API again."""
+    payload = {"last_page": 1, "total": 1, "data": [{"name": "EU"}]}
+    session = FakeSession(FakeResponse(200, payload), FakeResponse(200, payload))
+    gie = session_client(session)
+    params = [("type", "eu"), ("page", "1")]
+    assert gie._request("agsi", "", params) == payload
+    call = session.calls[0]
+    assert call["url"] == "https://agsi.gie.eu/api"
+    assert call["params"] == params
+    assert call["headers"] == {"x-key": FAKE_KEY}
+    assert all(FAKE_KEY not in str(v) for k, v in params)
+    assert gie._request("agsi", "", params) == payload
+    assert len(session.calls) == 2
+
+
+def test_error_payload_with_status_200() -> None:
+    """GIE's HTTP 200 'access denied' answer is an error, not data."""
+    denied = {
+        "last_page": 0,
+        "total": 0,
+        "dataset": "storage ERROR",
+        "error": "access denied",
+        "message": "Invalid or missing API key",
+        "data": [],
+    }
+    session = FakeSession(
+        FakeResponse(200, denied),
+        FakeResponse(
+            200,
+            {
+                "SSO": [],
+                "error": "access denied",
+                "message": "Invalid or missing API key",
+            },
+        ),
+    )
+    gie = session_client(session)
+    with pytest.raises(
+        RuntimeError,
+        match=r"GIE API error for agsi/api: access denied: Invalid or missing API key \(check GIE_API_KEY",
+    ):
+        gie._request("agsi", "", [("country", "ES")])
+    with pytest.raises(RuntimeError, match="agsi/api/about"):
+        gie._request("agsi", "about", [("show", "listing")])
+
+
+def test_errors_never_quote_the_key() -> None:
+    """An answer or exception that echoes the key is reported with it masked."""
+    session = FakeSession(
+        FakeResponse(200, {"error": "denied", "message": f"bad key {FAKE_KEY}"}),
+        FakeResponse(403, {"message": f"forbidden for {FAKE_KEY}"}),
+        FakeResponse(404, None, f"<html>no {FAKE_KEY}</html>"),
+        FakeResponse(200, None, f"oops {FAKE_KEY}"),
+        requests.ConnectionError(f"refused, headers={{'x-key': '{FAKE_KEY}'}}"),
+    )
+    gie = session_client(session, max_retries=0)
+    messages = []
+    for _ in range(5):
+        with pytest.raises(RuntimeError) as excinfo:
+            gie._request("alsi", "", [("country", "ES")])
+        messages.append(str(excinfo.value))
+        assert excinfo.value.__cause__ is None
+        assert excinfo.value.__suppress_context__ or excinfo.value.__context__ is None
+    assert all(FAKE_KEY not in m for m in messages)
+    assert "HTTP 403" in messages[1]
+    assert "HTTP 404" in messages[2]
+    assert "other than JSON" in messages[3]
+    assert "request to alsi/api failed" in messages[4]
+
+
+def test_http_error_shapes() -> None:
+    """HTTP errors give a short message whatever the body."""
+    session = FakeSession(
+        FakeResponse(500, None, ""),
+        FakeResponse(400, ["odd"]),
+        FakeResponse(400, {"error": "bad request"}),
+    )
+    gie = session_client(session, max_retries=0)
+    with pytest.raises(RuntimeError, match=r"HTTP 500\) for iip/api: Reason"):
+        gie._request("iip")
+    with pytest.raises(RuntimeError, match=r"\['odd'\]"):
+        gie._request("iip")
+    with pytest.raises(RuntimeError, match=r"bad request$"):
+        gie._request("iip")
+
+
+def test_retries_on_rate_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A 429 with Retry-After is waited out in full and retried through the throttle."""
+    sleeps: list[float] = []
+    monkeypatch.setattr("pygie.client.time.sleep", sleeps.append)
+    session = FakeSession(limited("90"), FakeResponse(200, {"data": []}))
+    gie = session_client(session, max_retries=2)
+    turns = count_turns(gie, monkeypatch)
+    assert gie._request("agsi") == {"data": []}
+    assert sleeps == [90.0]
+    assert len(turns) == 2
+
+
+def test_rate_limit_without_retry_after_waits_out_the_block(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A bare 429 waits GIE's 60-second block, not a short back-off."""
+    sleeps: list[float] = []
+    monkeypatch.setattr("pygie.client.time.sleep", sleeps.append)
+    session = FakeSession(limited(), limited(), FakeResponse(200, {"data": []}))
+    gie = session_client(session, max_retries=2)
+    turns = count_turns(gie, monkeypatch)
+    assert gie._request("alsi") == {"data": []}
+    assert sleeps == [60.0, 60.0]
+    assert len(turns) == 3
+
+
+def test_rate_limit_not_retried_past_the_budget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Retries end at max_retries, or at once for a Retry-After over 120 s."""
+    sleeps: list[float] = []
+    monkeypatch.setattr("pygie.client.time.sleep", sleeps.append)
+    session = FakeSession(limited(), limited(), limited("600"))
+    gie = session_client(session, max_retries=1)
+    turns = count_turns(gie, monkeypatch)
+    with pytest.raises(RuntimeError, match=r"HTTP 429"):
+        gie._request("iip")
+    assert sleeps == [60.0]
+    with pytest.raises(RuntimeError, match=r"HTTP 429"):
+        gie._request("iip")
+    assert sleeps == [60.0]
+    assert session.responses == []
+    assert len(turns) == 3
+
+
+def test_server_errors_retry_through_the_throttle(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A 5xx retry waits on the throttle again."""
+    monkeypatch.setattr("wrapkit.http._jitter", lambda: 1.0)
+    session = FakeSession(FakeResponse(503), FakeResponse(200, {"data": []}))
+    gie = GIE(
+        api_key=FAKE_KEY,
+        session=cast("requests.Session", session),
+        max_retries=1,
+    )
+    turns = count_turns(gie, monkeypatch)
+    assert gie._request("agsi") == {"data": []}
+    assert len(turns) == 2
+    assert len(session.calls) == 2
+
+
+def test_repeated_requests_each_wait_on_the_throttle(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A repeated request goes to the API again and waits its turn."""
+    session = FakeSession(
+        FakeResponse(200, {"data": []}), FakeResponse(200, {"data": []})
+    )
+    gie = session_client(session)
+    turns = count_turns(gie, monkeypatch)
+    gie._request("agsi")
+    gie._request("agsi")
+    assert len(turns) == len(session.calls) == 2
+
+
+def test_every_page_waits_on_the_throttle(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Paging sends one throttled request per page."""
+    session = FakeSession(
+        FakeResponse(200, {"last_page": 2, "data": [{"a": "1"}]}),
+        FakeResponse(200, {"last_page": 2, "data": [{"a": "2"}]}),
+    )
+    gie = session_client(session)
+    turns = count_turns(gie, monkeypatch)
+    assert gie._pages("agsi", "", []) == [{"a": "1"}, {"a": "2"}]
+    assert len(turns) == 2
+
+
+def test_rate_limit_is_gies_published_limit() -> None:
+    """RATE_LIMIT states 60 calls a minute and where GIE says so."""
+    assert pygie.RATE_LIMIT.per_minute == 60
+    assert pygie.RATE_LIMIT.interval == pytest.approx(1.0)
+    assert "GIE_API_documentation" in pygie.RATE_LIMIT.source
+    assert "2026-12-05" in pygie.RATE_LIMIT.source
+
+
+def test_default_throttle_stays_under_sixty_a_minute() -> None:
+    """The default rate (0.9 a second) is slower than the limit."""
+    gie = GIE(api_key=FAKE_KEY)
+    assert gie._throttle.interval == pytest.approx(1 / 0.9)
+    assert gie._throttle.limit is pygie.RATE_LIMIT
+
+
+@pytest.mark.parametrize("rate", [None, 0])
+def test_throttle_cannot_be_turned_off(rate: float | None) -> None:
+    """None or 0 means the limit's own rate: one call a second."""
+    gie = GIE(api_key=FAKE_KEY, requests_per_second=rate)
+    assert gie._throttle.interval == pytest.approx(1.0)
+
+
+def test_slower_rate_allowed_faster_rate_rejected() -> None:
+    """A slower rate is kept; one above 60 a minute raises RateLimitError."""
+    slow = GIE(api_key=FAKE_KEY, requests_per_second=0.5)
+    assert slow._throttle.interval == pytest.approx(2.0)
+    with pytest.raises(pygie.RateLimitError, match=r"every 1 s"):
+        GIE(api_key=FAKE_KEY, requests_per_second=2)
+
+
+def test_platforms_and_clients_share_one_budget() -> None:
+    """GIE counts calls per IP, so every client shares one throttle history."""
+    one = GIE(api_key=FAKE_KEY)
+    two = GIE(api_key="another-key-123456", requests_per_second=0.5)
+    assert one._throttle._state is two._throttle._state
+
+
+# --------------------------------------------------------------------------- #
+# Paging
+# --------------------------------------------------------------------------- #
+def test_pages_follow_last_page(
+    client: GIE, fake: FakeGIE, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every page up to last_page is fetched, with size and page set."""
+    monkeypatch.setattr(client_module, "_PAGE_SIZE", 5)
+    rows = client._pages("agsi", "", [("country", "ES")])
+    assert len(rows) == 12
+    assert [q["page"] for _, _, q in fake.calls] == ["1", "2", "3"]
+    assert {q["size"] for _, _, q in fake.calls} == {"5"}
+
+
+def test_pages_reject_bad_envelope_and_cap(
+    client: GIE, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A payload without a data list is an error; runaway paging stops."""
+    monkeypatch.setattr(
+        GIE, "_request", lambda self, *a, **k: ["not", "an", "envelope"]
+    )
+    with pytest.raises(RuntimeError, match="Unexpected answer from agsi/api/"):
+        client._pages("agsi", "", [])
+    monkeypatch.setattr(
+        GIE, "_request", lambda self, *a, **k: {"last_page": 10**6, "data": [{"x": 1}]}
+    )
+    monkeypatch.setattr(client_module, "_MAX_PAGES", 3)
+    with caplog.at_level(logging.WARNING, logger="pygie"):
+        assert len(client._pages("agsi", "", [])) == 3
+    assert "Stopped after 3 pages" in caplog.text
+
+
+# --------------------------------------------------------------------------- #
+# Listings
+# --------------------------------------------------------------------------- #
+def test_companies(client: GIE, fake: FakeGIE) -> None:
+    """Companies are listed per platform, filtered by country, fetched once."""
+    table = client.companies()
+    assert list(table.columns) == [
+        "country",
+        "company",
+        "name",
+        "short_name",
+        "type",
+        "facilities",
+    ]
+    assert list(table["country"]) == ["ES", "FR", "PT"]
+    assert table.set_index("company").loc[FR, "facilities"] == 2
+    assert list(client.companies("lng", "es")["name"]) == [
+        "Enagas Transporte",
+        "Reganosa",
+    ]
+    client.companies("storage", ["PT"])
+    assert [p for p, path, _ in fake.calls if path == "about"] == ["agsi", "alsi"]
+
+
+def test_facilities(client: GIE) -> None:
+    """Facilities carry their company, type and operating dates."""
+    table = client.facilities("storage")
+    assert list(table.columns) == [
+        "country",
+        "company",
+        "company_name",
+        "facility",
+        "name",
+        "type",
+        "operational_start_date",
+        "operational_end_date",
+    ]
+    assert list(table["name"]) == [
+        "Enagas storage group",
+        "Manosque",
+        "Sediane B",
+        "Carrico",
+    ]
+    assert table["operational_start_date"].dtype == "datetime64[ns]"
+    assert table["operational_end_date"].isna().all()
+    lng = client.facilities("lng", "ES", ES_LNG)
+    assert list(lng["facility"]) == [BCN, CTG]
+    assert set(lng["type"]) == {"LAND"}
+
+
+# --------------------------------------------------------------------------- #
+# Time series
+# --------------------------------------------------------------------------- #
+def test_storage_country_frame(client: GIE, fake: FakeGIE) -> None:
+    """A country series is typed, sorted by day and complete."""
+    frame = client.storage("es", start="2024-01-01", end="2024-01-12")
+    assert series_queries(fake) == [
+        {
+            "country": "ES",
+            "from": "2024-01-01",
+            "to": "2024-01-12",
+            "page": "1",
+            "size": "300",
+        }
+    ]
+    assert list(frame.columns[:8]) == [
+        "date",
+        "region",
+        "country",
+        "company",
+        "facility",
+        "name",
+        "facility_type",
+        "status",
+    ]
+    assert list(frame.columns[-2:]) == ["info", "updated_at"]
+    assert len(frame) == 12
+    assert frame["date"].is_monotonic_increasing
+    assert frame["date"].dtype == "datetime64[ns]"
+    assert frame["updated_at"].iloc[0] == pd.Timestamp("2024-01-02 18:31:04")
+    assert frame["gas_in_storage"].iloc[0] == pytest.approx(30.0)
+    assert math.isnan(frame["injection"].iloc[0])  # "-" is missing
+    assert frame["consumption"].iloc[0] == pytest.approx(330.5)
+    assert frame["contracted_capacity"].isna().all()  # facility-only field
+    assert frame["info"].iloc[0] == "https://agsi.gie.eu/news/371616"
+    assert list(frame["status"].iloc[-2:]) == ["C", "E"]
+    assert set(frame["country"]) == {"ES"}
+    assert frame["region"].isna().all()
+    assert "code" not in frame.columns
+    assert "url" not in frame.columns
+
+
+def test_storage_default_region_and_countries(client: GIE, fake: FakeGIE) -> None:
+    """No entity is the EU aggregate; several countries are fetched one by one."""
+    eu = client.storage()
+    assert set(eu["region"]) == {"eu"}
+    assert set(eu["name"]) == {"EU"}
+    assert series_queries(fake)[0] == {"type": "eu", "page": "1", "size": "300"}
+    ne = client.storage(region="NE", end="2024-01-03")
+    assert len(ne) == 3
+    frame = client.storage(["ES", "FR", "PT"], start="2024-01-10")
+    assert list(frame.drop_duplicates("country")["country"]) == ["ES", "FR", "PT"]
+    assert len(frame) == 9
+
+
+@pytest.mark.parametrize("country", [[], "", [" ", ""]])
+def test_empty_country_filter_is_refused(
+    client: GIE, fake: FakeGIE, country: str | list[str]
+) -> None:
+    """A country filter given but empty raises instead of widening the call."""
+    with pytest.raises(ValueError, match="holds no country code"):
+        client.storage(country=country, start="2024-01-01")
+    with pytest.raises(ValueError, match="holds no country code"):
+        client.lng(country=country, level="company")
+    with pytest.raises(ValueError, match="holds no country code"):
+        client.unavailability("storage", country=country)
+    assert fake.calls == []
+
+
+def test_storage_company_and_facility_lookup(client: GIE, fake: FakeGIE) -> None:
+    """A company or facility gets its country (and company) from the listing."""
+    company = client.storage(company=FR, start="2024-01-12")
+    assert series_queries(fake)[-1]["country"] == "FR"
+    assert list(company["company"]) == [FR]
+    facility = client.storage(facility=FR_B, start="2024-01-12")
+    assert series_queries(fake)[-1] == {
+        "country": "FR",
+        "company": FR,
+        "facility": FR_B,
+        "from": "2024-01-12",
+        "page": "1",
+        "size": "300",
+    }
+    assert list(facility["facility_type"]) == ["ASF"]
+    assert list(facility["name"]) == ["Manosque"]
+    assert facility["contracted_capacity"].iloc[0] == pytest.approx(33.0)
+    # With country and company given, no lookup is needed.
+    calls = len(fake.calls)
+    client.storage("ES", ES, ES_GROUP, start="2024-01-12")
+    assert len(fake.calls) == calls + 1
+
+
+def test_storage_levels(client: GIE, fake: FakeGIE) -> None:
+    """level= expands to every company, facility or country of the listing."""
+    facilities = client.storage("FR", level="facility", start="2024-01-11")
+    assert sorted(set(facilities["facility"])) == [FR_A, FR_B]
+    assert len(facilities) == 4
+    companies = client.storage(["ES", "PT"], level="company", end="2024-01-01")
+    assert list(companies["company"]) == [ES, PT]
+    countries = client.storage(level="country", start="2024-01-12")
+    assert list(countries["country"]) == ["ES", "FR", "PT"]
+    one = client.storage(
+        "FR", company=FR, facility=FR_A, level="facility", start="2024-01-12"
+    )
+    assert list(one["facility"]) == [FR_A]
+    same = client.storage(company=FR, level="company", start="2024-01-12")
+    assert list(same["company"]) == [FR]
+
+
+def test_storage_argument_errors(client: GIE) -> None:
+    """Contradictory or unknown entities fail before fetching data."""
+    with pytest.raises(ValueError, match="region selects an aggregate"):
+        client.storage("ES", region="eu")
+    with pytest.raises(ValueError, match="level must be one of"):
+        client.storage("ES", level="terminal")
+    with pytest.raises(ValueError, match="single country"):
+        client.storage(["ES", "FR"], company=ES)
+    with pytest.raises(
+        ValueError, match="No facility 21W-NOPE in the AGSI listing for country FR"
+    ):
+        client.storage("FR", facility="21W-NOPE")
+    with pytest.raises(ValueError, match=r"No company 21X-NOPE in the AGSI listing\.$"):
+        client.storage(company="21X-NOPE")
+    with pytest.raises(
+        ValueError, match="No facility in the ALSI listing for country DE"
+    ):
+        client.lng("DE", level="facility")
+    with pytest.raises(
+        ValueError, match="No company in the AGSI listing for country ES, company X"
+    ):
+        client.storage("ES", company="X", level="company")
+
+
+def test_dates_are_also_filtered_locally(client: GIE, fake: FakeGIE) -> None:
+    """Should the API ignore from/to, the client still keeps only the asked days."""
+    fake.ignore_dates = True
+    frame = client.storage("ES", start="2024-01-03", end="2024-01-04")
+    assert [f"{d:%d}" for d in frame["date"]] == ["03", "04"]
+
+
+def test_series_skip_records_without_a_day(
+    client: GIE, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A record without a readable gas day is dropped; an empty answer gives the columns."""
+    monkeypatch.setattr(
+        GIE,
+        "_request",
+        lambda self, *a, **k: {
+            "last_page": 1,
+            "data": [{"gasDayStart": None, "gasInStorage": "1"}],
+        },
+    )
+    frame = client.storage("ES")
+    assert frame.empty
+    assert "gas_in_storage" in frame.columns
+    assert client.storage("ES", tidy=True).empty
+
+
+def test_lng_frame(client: GIE, fake: FakeGIE) -> None:
+    """ALSI arrays become inventory_lng/gwh and dtmi_lng/gwh columns."""
+    frame = client.lng("ES", level="facility", start="2024-01-12")
+    assert list(frame["name"]) == ["Barcelona", "Cartagena", "Mugardos"]
+    assert set(frame["facility_type"]) == {"LAND"}
+    assert frame["inventory_lng"].iloc[0] == pytest.approx(361.0)
+    assert frame["inventory_gwh"].iloc[0] == pytest.approx(2356.6)
+    assert frame["dtmi_gwh"].iloc[0] == pytest.approx(5092.0)
+    assert frame["send_out"].iloc[0] == pytest.approx(161.0)
+    assert "inventory" not in frame.columns
+    tvb = client.lng(region="ai", start="2024-01-12")
+    assert list(tvb["region"]) == ["ai"]
+    assert math.isnan(tvb["covered_capacity"].iloc[0])
+
+
+def test_unexpected_fields_are_kept(
+    client: GIE, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A field GIE adds later is kept after the known columns."""
+    record = {
+        "gasDayStart": "2024-01-01",
+        "gasInStorage": "1.0",
+        "newField": "x",
+        "children": [],
+    }
+    monkeypatch.setattr(
+        GIE, "_request", lambda self, *a, **k: {"last_page": 1, "data": [record]}
+    )
+    frame = client.storage("ES")
+    assert frame.columns[-1] == "new_field"
+    assert "children" not in frame.columns
+
+
+def test_tidy_shape(client: GIE) -> None:
+    """tidy=True gives the shared long shape with units."""
+    tidy = client.storage("ES", end="2024-01-02", tidy=True)
+    assert list(tidy.columns) == [
+        "date",
+        "region",
+        "country",
+        "company",
+        "facility",
+        "name",
+        "variable",
+        "value",
+        "unit",
+    ]
+    # Two days of 12 country measures, less the missing injection on the first day.
+    assert len(tidy) == 2 * 12 - 1
+    units = dict(zip(tidy["variable"], tidy["unit"], strict=False))
+    assert units["gas_in_storage"] == "TWh"
+    assert units["withdrawal"] == "GWh/d"
+    assert units["full"] == "%"
+    assert tidy["value"].dtype == "float64"
+    lng = client.lng("ES", ES_LNG, BCN, end="2024-01-01", tidy=True)
+    assert (
+        dict(zip(lng["variable"], lng["unit"], strict=False))["inventory_lng"]
+        == "1000 m3 LNG"
+    )
+
+
+def test_polars_output(client: GIE) -> None:
+    """as_polars=True returns polars for every fetcher."""
+    frame = client.storage("ES", as_polars=True)
+    assert isinstance(frame, pl.DataFrame)
+    assert frame.height == 12
+    tidy = client.lng("ES", ES_LNG, BCN, tidy=True, as_polars=True)
+    assert tidy.columns[-3:] == ["variable", "value", "unit"]
+    assert isinstance(client.unavailability(as_polars=True), pl.DataFrame)
+    assert isinstance(client.umm(as_polars=True), pl.DataFrame)
+
+
+def test_polars_missing_gives_hint(
+    client: GIE, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without polars the error names the extra to install."""
+    monkeypatch.setitem(sys.modules, "polars", None)
+    with pytest.raises(ImportError, match=r"pygie-client\[polars\]"):
+        client.storage("ES", as_polars=True)
+
+
+# --------------------------------------------------------------------------- #
+# Unavailability and UMMs
+# --------------------------------------------------------------------------- #
+def test_storage_unavailability(client: GIE, fake: FakeGIE) -> None:
+    """Storage reports are flattened, typed and sorted by start."""
+    frame = client.unavailability(
+        start="2024-01", end="2024-03", kind="Planned", end_flag="estimate"
+    )
+    assert fake.calls[-1] == (
+        "agsi",
+        "unavailability",
+        {
+            "start": "2024-01-01",
+            "end": "2024-03-31",
+            "type": "Planned",
+            "end_flag": "estimate",
+            "page": "1",
+            "size": "300",
+        },
+    )
+    assert list(frame.columns[:11]) == [
+        "published",
+        "country",
+        "country_name",
+        "company",
+        "company_name",
+        "facility",
+        "facility_name",
+        "start",
+        "end",
+        "type",
+        "end_flag",
+    ]
+    assert list(frame["facility_name"]) == ["Enagas storage group", "Manosque"]
+    assert frame["start"].dtype == "datetime64[ns]"
+    assert math.isnan(frame["volume"].iloc[0])
+    assert frame["withdrawal"].iloc[1] == pytest.approx(25.5)
+    assert frame["description"].iloc[1] == "Annual maintenance"
+
+
+def test_lng_unavailability_by_country(client: GIE, fake: FakeGIE) -> None:
+    """LNG reports carry the unavailable send-out capacity."""
+    frame = client.unavailability("lng", "ES", ES_LNG2, MUG, kind="unplanned")
+    assert fake.calls[-1][2] == {
+        "country": "ES",
+        "company": ES_LNG2,
+        "facility": MUG,
+        "type": "Unplanned",
+        "page": "1",
+        "size": "300",
+    }
+    assert frame["capacity"].iloc[0] == pytest.approx(120.0)
+    both = client.unavailability("storage", ["ES", "FR"])
+    assert sorted(both["country"]) == ["ES", "FR"]
+    with pytest.raises(ValueError, match="company needs one country"):
+        client.unavailability(company=FR)
+    with pytest.raises(ValueError, match="company needs one country"):
+        client.unavailability(country="FR", facility=FR_B)
+    with pytest.raises(ValueError, match="kind must be one of"):
+        client.unavailability(kind="maybe")
+
+
+def test_umm(client: GIE, fake: FakeGIE) -> None:
+    """UMMs are flattened, filtered by the documented parameters and sorted."""
+    frame = client.umm(
+        "2024-01",
+        "2024-01",
+        reporting_entity="Enagas",
+        reporting_entity_type="TSO",
+        balancing_zone="PVB",
+        direction="exit",
+        status="active",
+        message="planned",
+        report_type="gas",
+        published="2024-01",
+    )
+    assert fake.calls[-1][0] == "iip"
+    assert fake.calls[-1][2] == {
+        "from": "2024-01-01",
+        "to": "2024-01-31",
+        "reportingEntity": "Enagas",
+        "reportingEntityType": "TSO",
+        "balancingZone": "PVB",
+        "direction": "exit",
+        "status": "active",
+        "message": "planned",
+        "message_reportType": "gas",
+        "published": "2024-01",
+        "page": "1",
+        "size": "300",
+    }
+    assert list(frame["asset_name"]) == ["Manosque", "VIP Pirineos"]
+    # Offsets are converted to UTC, naive.
+    assert frame["start"].iloc[1] == pd.Timestamp("2024-02-01 05:00:00")
+    assert frame["unavailable_capacity"].iloc[1] == pytest.approx(45.5)
+    assert math.isnan(frame["unavailable_capacity"].iloc[0])
+    assert "rss" not in frame.columns
+    assert "prev" not in frame.columns
+    assert frame.columns[0] == "message_id"
+    client.umm(asset="Manosque", market_participant=FR)
+    assert fake.calls[-1][2] == {
+        "marketParticipant": FR,
+        "asset": "Manosque",
+        "page": "1",
+        "size": "300",
+    }
+
+
+# --------------------------------------------------------------------------- #
+# Generic access and writers
+# --------------------------------------------------------------------------- #
+def test_get_data_dispatches(client: GIE) -> None:
+    """get_data reaches every dataset by key, always as pandas."""
+    assert len(client.get_data("storage", country="ES", as_polars=True)) == 12
+    assert len(client.get_data("lng", country="ES", company=ES_LNG, facility=BCN)) == 12
+    assert len(client.get_data("storage_unavailability")) == 2
+    assert len(client.get_data("lng_unavailability")) == 1
+    assert len(client.get_data("umm")) == 2
+    with pytest.raises(ValueError, match="Unknown dataset"):
+        client.get_data("news")
+
+
+def test_writers(client: GIE, tmp_path: Path) -> None:
+    """Every writer fetches and writes one format."""
+    csv = client.to_csv(tmp_path / "s.csv", "storage", country="ES")
+    assert len(pd.read_csv(csv)) == 12
+    xlsx = client.to_excel(tmp_path / "s.xlsx", "storage", country="ES", tidy=True)
+    assert len(pd.read_excel(xlsx, sheet_name="data")) == 12 * 12 - 1
+    parquet = client.to_parquet(tmp_path / "u.parquet", "storage_unavailability")
+    assert len(pd.read_parquet(parquet)) == 2
+    out = client.to_json(tmp_path / "l.json", "lng", region="eu")
+    assert json.loads(out.read_text("utf-8"))[0]["date"].startswith("2024-01-01")
+
+
+# --------------------------------------------------------------------------- #
+# Incremental updates
+# --------------------------------------------------------------------------- #
+def test_new_observations(client: GIE, fake: FakeGIE, tmp_path: Path) -> None:
+    """Only new and revised rows come back."""
+    first = client.storage("ES", end="2024-01-10")
+    assert client.new_observations(
+        first, "storage", country="ES", end="2024-01-10"
+    ).empty
+    fake.revised["ES", "2024-01-05"] = "31.9999"
+    new = client.new_observations(first, "storage", country="ES")
+    assert sorted(f"{d:%d}" for d in new["date"]) == ["05", "11", "12"]
+    only_new = client.new_observations(
+        first, "storage", country="ES", include_revisions=False
+    )
+    assert len(only_new) == 2
+    path = tmp_path / "t.csv"
+    client.lng(region="eu", tidy=True).to_csv(path, index=False)
+    assert client.new_observations(path, "lng", region="eu", tidy=True).empty
+    assert (
+        len(client.new_observations(tmp_path / "missing.csv", "lng", region="eu")) == 12
+    )
+    with pytest.raises(ValueError, match="not a daily time series"):
+        client.new_observations(first, "umm")
+
+
+def test_update_csv_cycle(client: GIE, fake: FakeGIE, tmp_path: Path) -> None:
+    """First run writes, unchanged runs leave the file, later runs upsert."""
+    path = tmp_path / "storage.csv"
+    created = client.update_csv(path, "storage", country=["ES", "FR"], end="2024-01-10")
+    assert len(created) == 20
+    before = path.read_text("utf-8")
+    # The look-back starts 30 days before the last stored day.
+    assert client.update_csv(
+        path, "storage", country=["ES", "FR"], end="2024-01-10"
+    ).empty
+    assert path.read_text("utf-8") == before
+    assert series_queries(fake)[-1]["from"] == "2023-12-11"
+    # A revision and two new days are upserted; history is kept.
+    fake.revised["FR", "2024-01-09"] = "35.0000"
+    changed = client.update_csv(path, "storage", lookback_days=2, country=["ES", "FR"])
+    assert series_queries(fake)[-1]["from"] == "2024-01-08"
+    assert len(changed) == 5
+    stored = pd.read_csv(path)
+    assert len(stored) == 24
+    assert list(stored["country"]) == ["ES"] * 12 + ["FR"] * 12
+    assert 35.0 in set(stored["gas_in_storage"])
+
+
+def test_update_csv_status_confirmation(
+    client: GIE, fake: FakeGIE, tmp_path: Path
+) -> None:
+    """An estimate confirmed with unchanged values (E -> C) is a revision."""
+    path = tmp_path / "storage.csv"
+    client.update_csv(path, "storage", country="ES")
+    first = client.storage("ES")
+    assert first["status"].iloc[-1] == "E"
+    fake.confirmed.add(("ES", "2024-01-12"))
+    new = client.new_observations(first, "storage", country="ES")
+    assert list(new["status"]) == ["C"]
+    changed = client.update_csv(path, "storage", country="ES")
+    assert list(changed["date"]) == [pd.Timestamp("2024-01-12")]
+    assert list(changed["status"]) == ["C"]
+    stored = pd.read_csv(path)
+    assert len(stored) == 12
+    assert set(stored["status"]) == {"C"}
+    assert client.update_csv(path, "storage", country="ES").empty
+
+
+def test_update_csv_tidy_and_explicit_start(
+    client: GIE, fake: FakeGIE, tmp_path: Path
+) -> None:
+    """Tidy files are upserted per variable; an explicit start wins."""
+    path = tmp_path / "lng.csv"
+    client.update_csv(
+        path,
+        "lng",
+        country="ES",
+        company=ES_LNG,
+        facility=BCN,
+        start="2024-01-11",
+        tidy=True,
+    )
+    assert series_queries(fake)[-1]["from"] == "2024-01-11"
+    changed = client.update_csv(
+        path,
+        "lng",
+        country="ES",
+        company=ES_LNG,
+        facility=BCN,
+        start="2024-01-10",
+        tidy=True,
+    )
+    assert set(changed["date"]) == {pd.Timestamp("2024-01-10")}
+    stored = pd.read_csv(path)
+    assert list(stored.columns) == [
+        "date",
+        "region",
+        "country",
+        "company",
+        "facility",
+        "name",
+        "variable",
+        "value",
+        "unit",
+    ]
+    assert list(stored["variable"])[:3] == ["available_capacity"] * 3
+    with pytest.raises(ValueError, match="not a daily time series"):
+        client.update_csv(path, "storage_unavailability")

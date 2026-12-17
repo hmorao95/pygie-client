@@ -1,0 +1,264 @@
+"""Tests for pygie.cli; the network is faked throughout."""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+from typing import Any, cast
+
+import fire
+import pytest
+import requests
+
+from fakes import (
+    ES_LNG,
+    FAKE_KEY,
+    FR_B,
+    FakeGIE,
+    FakeResponse,
+    FakeSession,
+    series_queries,
+)
+from pygie import GIE, KEY_ENV
+from pygie import cli as cli_module
+from pygie import client as client_module
+
+
+# --------------------------------------------------------------------------- #
+# Command line
+# --------------------------------------------------------------------------- #
+@pytest.fixture
+def cli(client: GIE, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Any:
+    """The CLI class, building the fake-backed client, run from ``tmp_path``."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(cli_module, "GIE", lambda: client)
+    return cli_module._Cli
+
+
+def test_cli_listings(cli: Any, tmp_path: Path) -> None:
+    """The listing commands print or write tables."""
+    assert "storage_unavailability" in fire.Fire(cli, command=["datasets"])
+    assert "Reganosa" in fire.Fire(
+        cli, command=["companies", "--dataset", "lng", "--country", "ES"]
+    )
+    text = fire.Fire(cli, command=["facilities", "--country", "FR;PT"])
+    assert "Manosque" in text
+    assert "Enagas" not in text
+    status = fire.Fire(
+        cli,
+        command=[
+            "facilities",
+            "--dataset",
+            "lng",
+            "--company",
+            ES_LNG,
+            "--out",
+            "f.csv",
+        ],
+    )
+    assert status == f"Wrote 2 rows -> {Path('outputs') / 'f.csv'}"
+    assert (tmp_path / "outputs" / "f.csv").exists()
+
+
+def test_cli_series(cli: Any, fake: FakeGIE, tmp_path: Path) -> None:
+    """Storage and lng take ;-separated countries, EICs as text, and --tidy."""
+    text = fire.Fire(
+        cli, command=["storage", "--country", "ES;FR", "--start", "2024-01-12"]
+    )
+    assert "Spain" in text
+    assert "France" in text
+    status = fire.Fire(
+        cli, command=["storage", "--facility", FR_B, "--tidy", "--out", "s.parquet"]
+    )
+    assert status.startswith("Wrote 131 rows")
+    assert series_queries(fake)[-1]["facility"] == FR_B
+    fire.Fire(
+        cli, command=["lng", "--region", "ai", "--end", "2024", "--out", "tvb.csv"]
+    )
+    assert series_queries(fake)[-1] == {
+        "type": "ai",
+        "to": "2024-12-31",
+        "page": "1",
+        "size": "300",
+    }
+    fire.Fire(
+        cli,
+        command=["lng", "--country", "ES", "--level", "facility", "--out", "es.xlsx"],
+    )
+    assert (tmp_path / "outputs" / "es.xlsx").exists()
+
+
+@pytest.mark.parametrize("command", ["storage", "unavailability"])
+def test_cli_empty_country_is_refused(cli: Any, fake: FakeGIE, command: str) -> None:
+    """``--country ";"`` is an error, not the EU aggregate or every country."""
+    with pytest.raises(ValueError, match="holds no country code"):
+        fire.Fire(cli, command=[command, "--country", ";"])
+    assert fake.calls == []
+
+
+def test_cli_unavailability_and_umm(cli: Any, fake: FakeGIE) -> None:
+    """The report commands pass their filters through."""
+    text = fire.Fire(
+        cli,
+        command=[
+            "unavailability",
+            "--dataset",
+            "lng",
+            "--country",
+            "ES",
+            "--kind",
+            "planned",
+        ],
+    )
+    assert "Mugardos" in text
+    fire.Fire(
+        cli,
+        command=[
+            "umm",
+            "--published",
+            "2024",
+            "--asset",
+            "Manosque",
+            "--out",
+            "u.json",
+        ],
+    )
+    assert fake.calls[-1][2] == {
+        "asset": "Manosque",
+        "published": "2024",
+        "page": "1",
+        "size": "300",
+    }
+
+
+def test_cli_update_csv(cli: Any, fake: FakeGIE) -> None:
+    """update-csv creates, then updates from the look-back."""
+    status = fire.Fire(
+        cli,
+        command=[
+            "update-csv",
+            "es.csv",
+            "storage",
+            "--country",
+            "ES",
+            "--start",
+            "2024-01-05",
+        ],
+    )
+    assert status == f"Wrote 8 new/revised rows -> {Path('outputs') / 'es.csv'}"
+    assert series_queries(fake)[-1]["from"] == "2024-01-05"
+    status = fire.Fire(
+        cli,
+        command=[
+            "update-csv",
+            "es.csv",
+            "storage",
+            "--country",
+            "ES",
+            "--start",
+            "2024-01-05",
+            "--lookback-days",
+            "3",
+        ],
+    )
+    assert status.startswith("Wrote 0 new/revised rows")
+    assert series_queries(fake)[-1]["from"] == "2024-01-09"
+
+
+def test_split() -> None:
+    """Multi-value CLI arguments split on semicolons."""
+    assert cli_module._split(None) is None
+    assert cli_module._split("ES; FR;;") == ["ES", "FR"]
+
+
+def test_main_error_exit_without_key(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """With no key the CLI exits 1 with a one-line hint."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(sys, "argv", ["pygie-client", "storage", "--country", "ES"])
+    with pytest.raises(SystemExit) as excinfo:
+        cli_module.main()
+    assert excinfo.value.code == 1
+    assert "Error: No GIE API key" in capsys.readouterr().err
+
+
+def test_main_never_prints_the_key(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A rejected key is reported on stderr and in the log file without the key."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv(KEY_ENV, FAKE_KEY)
+    session = FakeSession(
+        FakeResponse(
+            200,
+            {
+                "error": "access denied",
+                "message": f"Invalid or missing API key {FAKE_KEY}",
+            },
+        )
+    )
+    real = client_module.GIE
+    monkeypatch.setattr(
+        cli_module,
+        "GIE",
+        lambda: real(
+            requests_per_second=None,
+            session=cast("requests.Session", session),
+        ),
+    )
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "pygie-client",
+            "lng",
+            "--country",
+            "ES",
+            "--log-file",
+            "run.log",
+            "--log-level",
+            "debug",
+        ],
+    )
+    with pytest.raises(SystemExit):
+        cli_module.main()
+    captured = capsys.readouterr()
+    assert "Error: GIE API error for alsi/api: access denied" in captured.err
+    log = (tmp_path / "outputs" / "run.log").read_text("utf-8")
+    assert "Traceback" in log
+    for text in (captured.out, captured.err, log):
+        assert FAKE_KEY not in text
+    assert session.calls[0]["headers"] == {"x-key": FAKE_KEY}
+
+
+def test_main_runs_and_logs_to_file(
+    cli: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A successful run logs its summary line to the file."""
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "pygie-client",
+            "storage",
+            "--country",
+            "PT",
+            "--log-file",
+            "run.log",
+            "--log-level",
+            "info",
+        ],
+    )
+    cli_module.main()
+    log = (tmp_path / "outputs" / "run.log").read_text("utf-8")
+    assert "storage: fetched 12 rows" in log
+    assert FAKE_KEY not in log
+
+
+def test_cli_entry_point_runs_main(monkeypatch: pytest.MonkeyPatch) -> None:
+    """cli() runs main(), the console script's entry point."""
+    calls: list[str] = []
+    monkeypatch.setattr(cli_module, "main", lambda: calls.append("main"))
+    cli_module.cli()
+    assert calls == ["main"]

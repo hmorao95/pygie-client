@@ -16,10 +16,23 @@ python-fire CLI.
 
 Layout:
 
-- `src/pygie/`: the package (`core.py` is the whole implementation;
-  `__init__.py` re-exports; `__main__.py` enables `python -m`).
-- `tests/`: network-mocked pytest suite on hand-made fixtures, plus one test
-  marked `live`.
+- `src/pygie/`: the package.
+  - `__init__.py`: re-exports the public API and holds `__version__`.
+  - `__main__.py`: only enables `python -m pygie` (runs `cli.cli`).
+  - `cli.py`: the Fire CLI (`_Cli`, `main()`) and the console-script entry
+    point `cli()`.
+  - `client.py`: `GIE`, the only module that makes HTTP requests (`_request`,
+    the key, the 429 block, error answers), with `KEY_ENV` and `RATE_LIMIT`.
+  - `exceptions.py`: wrapkit's `RateLimitError`, re-exported.
+  - `datasets.py`: the dataset registry (`Dataset`, `DATASETS`, `BASE_URLS`).
+  - `queries.py`: the argument checks, countries, day bounds and the target
+    of a request (`_Target`).
+  - `frames.py`: series, report, unavailability and UMM frames, the tidy
+    shape and the company listing.
+- `tests/`: network-mocked pytest suite on hand-made fixtures, one
+  `test_<module>.py` per module, plus `test_live.py` (one test marked
+  `live`). `fakes.py` holds the fake API and the fixtures; `conftest.py` the
+  shared fixtures.
 - `docs/`: Sphinx site (the Docs workflow builds it; Pages deploys only once
   the repo is public).
 - `outputs/`: default destination for CLI extracts (contents gitignored).
@@ -121,13 +134,13 @@ floor. CI sets `UV_PYTHON` to the same version for the job.
 
 - An autouse fixture removes `GIE_API_KEY`/`GIE_APIKEY` from the environment
   for every test except the live one.
-- The fixtures in `tests/test_pygie.py` are hand-made from the manual's
+- The fixtures in `tests/fakes.py` are hand-made from the manual's
   response format (no key was available to record real answers); keep them
   labelled as such, and replace them with recorded answers (key removed) when
   you have them.
 - Feed the fake API (`FakeGIE.request`) by monkeypatching `GIE._request` (the
   `client` fixture), or pass a `FakeSession`.
-- CLI tests drive fire directly: `fire.Fire(core._Cli, command=[...])`.
+- CLI tests drive fire directly: `fire.Fire(cli._Cli, command=[...])`.
 - Add tests for every new behavior; keep coverage healthy.
 
 ## Citation and data terms
@@ -174,11 +187,12 @@ committed or shipped in the package.
   once CI is green.
 - **Commit as the repo owner.** Do not skip hooks or bypass signing.
 - **Releasing** (SemVer): move the `[Unreleased]` changelog items under a new
-  version; bump the version in `pyproject.toml`, `CITATION.cff`, the README
-  citation and `uv.lock` (`uv lock`); commit, push, wait for CI; then
+  version; bump the version in `pyproject.toml`, `__version__` in
+  `src/pygie/__init__.py`, `CITATION.cff`, the README citation and
+  `uv.lock` (`uv lock`); commit, push, wait for CI; then
   `git tag -a vX.Y.Z` and `gh release create vX.Y.Z`.
 - The package is published to PyPI as `pygie-client`: publishing a GitHub release
   runs `.github/workflows/publish.yml` (uv build + `uv publish` via PyPI
   Trusted Publishing, no token; environment `pypi`), which first checks that
-  the tag, `pyproject.toml` and `CITATION.cff` versions agree. It can also be
+  the tag, `pyproject.toml`, `__version__` and `CITATION.cff` versions agree. It can also be
   run by hand (`workflow_dispatch`).

@@ -1,14 +1,10 @@
 """
-Module entry point enabling ``python -m pygie``.
+Run the command-line interface as ``python -m pygie``.
 
-Running the package as a module delegates to :func:`pygie.core.main`, which
-launches the Fire-generated command-line interface, the same as the
-``pygie-client`` console script.
+The ``pygie-client`` console script runs the same :func:`pygie.cli.cli`.
 """
 
-from __future__ import annotations
-
-from pygie.core import main
+from pygie.cli import cli
 
 if __name__ == "__main__":
-    main()
+    cli()
