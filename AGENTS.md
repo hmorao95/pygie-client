@@ -21,8 +21,9 @@ Layout:
   - `__main__.py`: only enables `python -m pygie` (runs `cli.cli`).
   - `cli.py`: the Fire CLI (`_Cli`, `main()`) and the console-script entry
     point `cli()`.
-  - `client.py`: `GIE`, the only module that makes HTTP requests (`_request`,
-    the key, the 429 block, error answers), with `KEY_ENV` and `RATE_LIMIT`.
+  - `client.py`: `GIE` (a wrapkit `BaseClient`), the only module that makes
+    HTTP requests (`_request`, the key, the 429 block, error answers), with
+    `KEY_ENV` and `RATE_LIMIT`.
   - `exceptions.py`: wrapkit's `RateLimitError`, re-exported.
   - `datasets.py`: the dataset registry (`Dataset`, `DATASETS`, `BASE_URLS`).
   - `queries.py`: the argument checks, countries, day bounds and the target
@@ -39,8 +40,12 @@ Layout:
 
 Shared plumbing comes from [`wrapkit`](https://github.com/hmorao95/wrapkit),
 pinned by git tag in `pyproject.toml`: the package logger, secret redaction
-(`RedactFilter`), the CLI log handlers and the `main()` runner, retries and the throttle, the
-User-Agent, period parsing, snake_case names, the tidy frame and polars
+(`RedactFilter`), the client base class (`wrapkit.client.BaseClient`: the
+session and its closing, the User-Agent, the timeout, the throttle, the
+retries of 5xx answers and dropped connections, the key header and the
+request log line, configured by class attributes such as `rate_limit`,
+`retry_policy`, `key_env`, `key_header` and `force_user_agent`), the CLI log
+handlers and the `main()` runner, period parsing, snake_case names, the tidy frame and polars
 conversion, the incremental helpers (`read_existing`, `select_new`,
 `upsert`), the file writer and the Fire helpers. Fix shared bugs there,
 release a tag, then bump the pin here.
@@ -109,14 +114,23 @@ floor. CI sets `UV_PYTHON` to the same version for the job.
 - **Typing**: `mypy --strict` and `ty` must pass; annotate everything.
 - **Exceptions**: assign the message to a `msg` variable, then `raise` (ruff `EM`).
 - **HTTP**: every request goes through the single `GIE._request` choke point,
-  which checks the key, handles retries and GIE's error answers.
-  Tests mock that method (the `client` fixture) or put a fake session
+  which checks the key, sends the request with `BaseClient._send`, waits out
+  GIE's 60-second block after a 429 (a loop of its own, with its own
+  `max_retries` budget and WARNING line, around `_send`) and handles GIE's
+  error answers. Behaviour specific to GIE lives in documented `BaseClient`
+  hooks: `_check` (a short, key-free `RuntimeError` for an error answer, a
+  429 let through to that loop) and `_decode_json` (an answer that is not
+  JSON); never override other private `BaseClient` methods.
+  `force_user_agent` is off: a caller's session that sets a User-Agent keeps
+  it. Tests mock that method (the `client` fixture) or put a fake session
   underneath it; never hit the network in the default test run.
 - **Secrets**: the API key travels only in the `x-key` header, added per
   request (never to the session's headers). It is never logged, written to a
   file, printed, or part of a URL. Every error message built in
-  `_request` passes through `_REDACT.redact`, and `RedactFilter` masks the key
-  on the HTTP and package loggers as a safety net. Never add a CLI flag for
+  `_request` and the hooks passes through `_REDACT.redact` (a filter not
+  installed on a logger), and `BaseClient` (through `key_params`) installs a
+  `RedactFilter` that masks the key on the HTTP and package loggers as a
+  safety net. Never add a CLI flag for
   the key.
 - **Rate limit**: GIE blocks a key for 60 s after 60 calls in a minute; keep
   the default throttle below one call a second.
@@ -132,6 +146,10 @@ floor. CI sets `UV_PYTHON` to the same version for the job.
 
 ## Tests
 
+- `tests/conftest.py`'s autouse `instant_throttle` uses the `wrapkit.testing`
+  fixtures `wrapkit_fresh_throttles` and `wrapkit_sleeps` (fresh throttle
+  history, instant sleeps); `cli_logger_fixture` removes the CLI's log
+  handlers after each test.
 - An autouse fixture removes `GIE_API_KEY`/`GIE_APIKEY` from the environment
   for every test except the live one.
 - The fixtures in `tests/fakes.py` are hand-made from the manual's

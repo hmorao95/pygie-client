@@ -229,7 +229,12 @@ def test_main_never_prints_the_key(
     assert "Traceback" in log
     for text in (captured.out, captured.err, log):
         assert FAKE_KEY not in text
-    assert session.calls[0]["headers"] == {"x-key": FAKE_KEY}
+    # The key in its header, and the client's User-Agent (the fake session
+    # sets none of its own).
+    headers = dict(session.calls[0]["headers"])
+    assert headers.pop("x-key") == FAKE_KEY
+    assert "pygie-client/" in headers.pop("User-Agent")
+    assert headers == {}
 
 
 def test_main_runs_and_logs_to_file(

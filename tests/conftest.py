@@ -8,23 +8,22 @@ every test a fresh throttle history and makes its sleeps instant. The
 
 from __future__ import annotations
 
-import logging
-from typing import TYPE_CHECKING
-
 import pytest
-import wrapkit.http
+from wrapkit.testing import cli_logger_fixture
 
 from fakes import FAKE_KEY, FakeGIE
 from pygie import GIE
 from pygie import cli as cli_module
 from pygie import client as client_module
 
-if TYPE_CHECKING:
-    from collections.abc import Iterator
+# wrapkit's fixtures: fresh throttles and a fake clock.
+pytest_plugins = ["wrapkit.testing"]
 
 
 @pytest.fixture(autouse=True)
-def instant_throttle(monkeypatch: pytest.MonkeyPatch) -> None:
+def instant_throttle(
+    wrapkit_fresh_throttles: None, wrapkit_sleeps: list[float]
+) -> None:
     """
     Start every test with no request on record and make sleeps instant.
 
@@ -33,22 +32,14 @@ def instant_throttle(monkeypatch: pytest.MonkeyPatch) -> None:
     patch ``time.sleep`` again with a recorder.
 
     Args:
-        monkeypatch (pytest.MonkeyPatch): Patches wrapkit's state and sleep.
+        wrapkit_fresh_throttles (None): Clears the shared throttle history.
+        wrapkit_sleeps (list[float]): wrapkit's recorded (instant) sleeps.
     """
-    monkeypatch.setattr(wrapkit.http, "_SHARED", {})
-    monkeypatch.setattr("wrapkit.http.time.sleep", lambda _seconds: None)
+    del wrapkit_fresh_throttles, wrapkit_sleeps
 
 
-@pytest.fixture(autouse=True)
-def _close_cli_log_handlers() -> Iterator[None]:
-    """Remove the handlers a CLI run attached, so no log file stays open."""
-    yield
-    logger = logging.getLogger("pygie")
-    for handler in list(logger.handlers):
-        if getattr(handler, cli_module._CLI_HANDLER_FLAG, False):
-            logger.removeHandler(handler)
-            handler.close()
-    logger.setLevel(logging.NOTSET)
+# Remove the handlers a CLI run attached, so no log file stays open.
+_close_cli_log_handlers = cli_logger_fixture("pygie", cli_module._CLI_HANDLER_FLAG)
 
 
 @pytest.fixture(autouse=True)

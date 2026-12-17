@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+### Changed
+
+- `GIE` is built on wrapkit's `BaseClient` (`wrapkit.client`), which now
+  provides the session handling, the User-Agent, the timeout, the throttle,
+  the retries of 5xx answers and dropped connections, and the `x-key`
+  header. The constructor, methods, return values, errors (a missing key is
+  still a `ValueError` at the first call, a failed request a
+  `RuntimeError`), the rate limit, the 429 handling and the CLI are
+  unchanged. Small differences:
+  - `repr()` also shows the timeout (`GIE(api_key=set, timeout=60.0)`);
+  - the client can be closed (`close()`, or a `with` block), which closes a
+    session it created; `session` is now a read-only property, and the
+    client has `user_agent`, `retries` and `base_url` attributes;
+  - the User-Agent is sent with each request rather than set on the
+    client's own session, and carries the installed version (it said
+    `pygie-client/0.1`); a caller's session that sets a User-Agent of its
+    own still keeps it, but one left with requests' default now sends the
+    client's;
+  - the DEBUG request line (`GET <platform>/api/<path> <query>`) is logged
+    again before each retry of a 429, not only once.
+
 ### Added
 
 - `pygie.RATE_LIMIT`: GIE's limit of 60 calls a minute and where it is

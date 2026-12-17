@@ -41,6 +41,9 @@ This module hides that behind a small, typed client. :class:`GIE`:
     incremental upserts (:meth:`~GIE.update_csv`),
   * enforces GIE's limit of 60 calls a minute (:data:`RATE_LIMIT`), shared by the three platforms.
 
+The session, the User-Agent, the timeout, the throttle, the retries of
+failed calls and the key header come from :class:`wrapkit.client.BaseClient`.
+
 Data source (credit GIE AGSI+ / ALSI / IIP when you use the data):
     https://www.gie.eu/transparency-platform/
 
@@ -54,26 +57,20 @@ Example:
 
 from __future__ import annotations
 
-import os  # Reads the API key from the environment.
 import time  # Waits out GIE's 60-second block after a 429.
 from pathlib import Path  # Cross-platform paths for the outputs.
-from typing import TYPE_CHECKING, Any, Literal, overload
+from typing import TYPE_CHECKING, Any, Literal, overload, override
 
 import pandas as pd  # The tabular data type returned throughout.
 import requests  # HTTP client for the GIE APIs.
 
-# Shared plumbing of the wrappers (logging, retries, frames, CLI).
+# Shared plumbing of the wrappers (the client base, logging, frames, CLI).
+from wrapkit.client import BaseClient
 from wrapkit.frames import as_polars as _to_polars
-from wrapkit.http import (
-    RateLimit,
-    RetryPolicy,
-    Throttle,
-    get_with_retries,
-    user_agent,
-)
+from wrapkit.http import RateLimit, RetryPolicy
 from wrapkit.incremental import read_existing, select_new, upsert
 from wrapkit.io import write_frame
-from wrapkit.log import RedactFilter, loggable, package_logger
+from wrapkit.log import RedactFilter, package_logger
 
 from pygie.datasets import (
     _DATASET_LIST,
@@ -134,11 +131,6 @@ _KEY_HEADER = "x-key"
 # Where a key is obtained (registration is free).
 _REGISTER_URL = "https://agsi.gie.eu/account"
 
-# Browser-like User-Agent naming this project.
-_USER_AGENT = user_agent(
-    "pygie-client", "0.1", "https://github.com/hmorao95/pygie-client"
-)
-
 # Rows per page; the documented maximum of ``size``.
 _PAGE_SIZE = 300
 
@@ -176,30 +168,19 @@ _LEVELS = ("country", "company", "facility")
 # them silent until an application (or the CLI) attaches a handler.
 _log = package_logger(_PACKAGE)
 
-# Masks the key in any log record (the HTTP loggers and the package logger)
-# and in every error message this module raises: by value once registered, and
-# by pattern after ``key=``, ``x-key=``, ``apikey=`` or ``api_key=`` in a URL.
-_REDACT = RedactFilter(["key", "x-key", "apikey", "api_key"]).install(_PACKAGE)
+# Names the key may appear under in a URL; masked after ``<name>=``.
+_KEY_NAMES = ("key", "x-key", "apikey", "api_key")
+
+# Masks the key in every error message this module raises: by value once
+# registered, and by pattern after ``key=``, ``x-key=``, ``apikey=`` or
+# ``api_key=`` in a URL. BaseClient installs the same masking on the HTTP
+# loggers and the package logger; this one is not installed on a logger.
+_REDACT = RedactFilter(_KEY_NAMES)
 
 
 # --------------------------------------------------------------------------- #
 # Key and errors
 # --------------------------------------------------------------------------- #
-def _env_key() -> str | None:
-    """
-    Read the API key from the environment.
-
-    Returns:
-        str | None: ``GIE_API_KEY``, else ``GIE_APIKEY``, trimmed; ``None``
-        when neither is set.
-    """
-    for name in _KEY_ENVS:
-        value = os.environ.get(name, "").strip()
-        if value:
-            return value
-    return None
-
-
 def _as_int(value: object) -> int:
     """
     Read a page count that may arrive as a number, as text or not at all.
@@ -260,6 +241,22 @@ def _error_text(resp: requests.Response) -> str:
     return str(body)[:200]
 
 
+def _http_error(resp: requests.Response, label: str) -> str:
+    """
+    Return the key-free message of the error raised for an HTTP error answer.
+
+    Args:
+        resp (requests.Response): The failed answer.
+        label (str): Secret-free name of the request.
+
+    Returns:
+        str: ``GIE API error (HTTP <status>) for <label>: <detail>``.
+    """
+    return _REDACT.redact(
+        f"GIE API error (HTTP {resp.status_code}) for {label}: {_error_text(resp)}"
+    )
+
+
 def _payload_error(payload: Mapping[str, Any]) -> str:
     """
     Describe the error of an API answer.
@@ -283,14 +280,16 @@ def _payload_error(payload: Mapping[str, Any]) -> str:
 # --------------------------------------------------------------------------- #
 # Client
 # --------------------------------------------------------------------------- #
-class GIE:
+class GIE(BaseClient):
     """
     Client for GIE's AGSI+ (gas storage), ALSI (LNG) and IIP (UMM) APIs.
 
     One instance lists the companies and facilities of each platform and pulls
     time series, unavailability reports and urgent market messages into
     DataFrames, paging for you. The key, retries and throttling are handled
-    internally; nothing is cached on disk, so every call asks the API.
+    internally (the session is closed by ``close()`` or a ``with`` block when
+    the client created it); nothing is cached on disk, so every call asks the
+    API.
 
     Args:
         api_key (str | None): Your GIE API key (free, from registration at
@@ -312,8 +311,29 @@ class GIE:
             or, without one, after GIE's 60-second block; 5xx answers and
             dropped connections back off exponentially.
         session (requests.Session | None): Optional pre-configured session,
-            used as passed (the key is added per request, not to the session).
+            used as passed (the key is added per request, not to the session;
+            a User-Agent it sets is kept).
     """
+
+    distribution = _DIST
+    project_url = "https://github.com/hmorao95/pygie-client"
+    default_timeout = 60.0
+    rate_limit = RATE_LIMIT
+    # One budget for AGSI+, ALSI and IIP: GIE counts calls per IP address.
+    throttle_key = _THROTTLE_KEY
+    # 429s are handled in _request (GIE blocks for 60 s, with a budget of its
+    # own); wrapkit retries the 5xx answers and dropped connections.
+    retry_policy = RetryPolicy(statuses=frozenset({500, 502, 503, 504}))
+    logger = _log
+    error_class = RuntimeError
+    key_env = _KEY_ENVS
+    # The key travels in this header only; it is also masked after any of
+    # _KEY_NAMES in a URL, in every log record.
+    key_header = _KEY_HEADER
+    key_params = _KEY_NAMES
+    # A caller's session keeps a User-Agent of its own, as it always has; the
+    # client's is sent otherwise.
+    force_user_agent = False
 
     def __init__(
         self,
@@ -337,37 +357,17 @@ class GIE:
             max_retries (int): Retries for 429/5xx answers and transport errors.
             session (requests.Session | None): Optional pre-built HTTP session.
         """
-        key = api_key.strip() if api_key is not None else _env_key()
-        self._api_key = key or None
-        # The key travels in a header only; should any log line or error
-        # message ever quote it, it is masked.
+        super().__init__(
+            api_key=api_key,
+            timeout=timeout,
+            requests_per_second=requests_per_second,
+            max_retries=max_retries,
+            session=session,
+        )
+        # Should an error message ever quote the key, it is masked.
         _REDACT.register(self._api_key)
-        self.timeout = timeout
-        # 429s are handled in _request (GIE blocks for 60 s, which wrapkit's
-        # back-off would not wait out); wrapkit retries the 5xx answers.
-        self._max_retries = max_retries
-        self._policy = RetryPolicy(
-            max_retries=max_retries, statuses=frozenset({500, 502, 503, 504})
-        )
-        if session is None:
-            session = requests.Session()
-            session.headers["User-Agent"] = _USER_AGENT
-        self.session = session
-        self._throttle = Throttle(
-            requests_per_second, _log, limit=RATE_LIMIT, key=_THROTTLE_KEY
-        )
         # Per-process memo of the company listings, by platform.
         self._listings: dict[str, list[dict[str, Any]]] = {}
-
-    def __repr__(self) -> str:
-        """
-        Describe the client without revealing the key.
-
-        Returns:
-            str: ``GIE(api_key=set|unset)``.
-        """
-        key = "set" if self._api_key else "unset"
-        return f"GIE(api_key={key})"
 
     # ------------------------------------------------------------------ #
     # HTTP
@@ -382,7 +382,7 @@ class GIE:
         Raises:
             ValueError: If no key is configured.
         """
-        if not self._api_key:
+        if self._api_key is None:
             msg = (
                 f"No GIE API key: pass api_key=... or set the {KEY_ENV} "
                 f"environment variable. Register for a free key at {_REGISTER_URL}."
@@ -390,15 +390,59 @@ class GIE:
             raise ValueError(msg)
         return self._api_key
 
+    @override
+    def _check(self, resp: requests.Response, label: str) -> None:
+        """
+        Turn an HTTP error answer into a short, key-free ``RuntimeError``.
+
+        A 429 is let through: :meth:`_request` waits out GIE's block and
+        retries it.
+
+        Args:
+            resp (requests.Response): The answer.
+            label (str): Secret-free name of the request.
+
+        Raises:
+            RuntimeError: If the API answers with an HTTP error other than 429.
+        """
+        if resp.status_code >= 400 and resp.status_code != 429:  # ruff: ignore[magic-value-comparison] - HTTP error statuses
+            raise RuntimeError(_http_error(resp, label))
+
+    @override
+    def _decode_json(self, resp: requests.Response, label: str) -> Any:
+        """
+        Decode a JSON answer.
+
+        Args:
+            resp (requests.Response): The answer.
+            label (str): Secret-free name of the request.
+
+        Returns:
+            Any: The decoded JSON.
+
+        Raises:
+            RuntimeError: If the answer is not JSON.
+        """
+        try:
+            return resp.json()
+        except ValueError:
+            msg = _REDACT.redact(
+                f"GIE API answered {label} with something other than JSON: "
+                f"{resp.text.strip()[:200]}"
+            )
+            raise RuntimeError(msg) from None
+
     def _request(
         self, platform: str, path: str = "", params: Sequence[tuple[str, str]] = ()
     ) -> Any:  # ruff: ignore[any-type] - decoded JSON of any shape
         """
         Perform one GET against a platform's API and return the decoded JSON.
 
-        Calls the API with the key in the ``x-key`` header (retrying 429/5xx
-        answers and dropped connections, every attempt through the throttle)
-        and turns an error into a short, key-free message.
+        Calls the API through :meth:`~wrapkit.client.BaseClient._send` with
+        the key in the ``x-key`` header (retrying 5xx answers and dropped
+        connections, every attempt through the throttle), waits out GIE's
+        block after a 429 and retries, and turns an error into a short,
+        key-free message.
 
         Args:
             platform (str): ``agsi``, ``alsi`` or ``iip``.
@@ -414,29 +458,19 @@ class GIE:
                 error or an error payload (such as a rejected key), or the
                 answer is not JSON.
         """
-        key = self._key()
+        self._key()
         url = f"{BASE_URLS[platform]}/{path}" if path else BASE_URLS[platform]
         label = f"{platform}/api/{path}".rstrip("/")
-        _log.debug("GET %s %s", label, loggable(params, ()))
-        for attempt in range(1, self._max_retries + 2):
+        retries = self._policy.max_retries
+        for attempt in range(1, retries + 2):
             try:
-                resp = get_with_retries(
-                    self.session,
-                    url,
-                    policy=self._policy,
-                    throttle=self._throttle,
-                    logger=_log,
-                    label=label,
-                    params=list(params),
-                    headers={_KEY_HEADER: key},
-                    timeout=self.timeout,
-                )
+                resp = self._send("GET", url, params=list(params), label=label)
             except requests.RequestException as exc:
                 # The context is dropped: the redacted text is all that leaves.
                 msg = _REDACT.redact(f"GIE request to {label} failed: {exc}")
                 raise RuntimeError(msg) from None
             wait = _block_wait(resp)
-            if wait is None or attempt > self._max_retries:
+            if wait is None or attempt > retries:
                 break
             _log.warning(
                 "GIE answered %s with 429 (rate limit); retrying in %.0fs "
@@ -444,22 +478,12 @@ class GIE:
                 label,
                 wait,
                 attempt + 1,
-                self._max_retries + 1,
+                retries + 1,
             )
             time.sleep(wait)
-        if resp.status_code >= 400:  # ruff: ignore[magic-value-comparison] - HTTP error statuses
-            msg = _REDACT.redact(
-                f"GIE API error (HTTP {resp.status_code}) for {label}: {_error_text(resp)}"
-            )
-            raise RuntimeError(msg)
-        try:
-            payload = resp.json()
-        except ValueError:
-            msg = _REDACT.redact(
-                f"GIE API answered {label} with something other than JSON: "
-                f"{resp.text.strip()[:200]}"
-            )
-            raise RuntimeError(msg) from None
+        if resp.status_code >= 400:  # ruff: ignore[magic-value-comparison] - a 429 left after the last retry
+            raise RuntimeError(_http_error(resp, label))
+        payload = self._decode_json(resp, label)
         if isinstance(payload, dict) and payload.get("error"):
             msg = _REDACT.redact(
                 f"GIE API error for {label}: {_payload_error(payload)}"

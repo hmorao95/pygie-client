@@ -71,11 +71,36 @@ def test_repr_hides_key() -> None:
     """The repr says whether a key is set, never what it is."""
     gie = GIE(api_key=FAKE_KEY)
     assert FAKE_KEY not in repr(gie)
-    assert repr(gie).endswith("api_key=set)")
-    assert repr(GIE(api_key="")).endswith("api_key=unset)")
-    assert "pygie-client" in str(gie.session.headers["User-Agent"])
+    assert repr(gie) == "GIE(api_key=set, timeout=60.0)"
+    assert repr(GIE(api_key="", timeout=5)) == "GIE(api_key=unset, timeout=5)"
+    assert "pygie-client/" in gie.user_agent
+    assert "https://github.com/hmorao95/pygie-client" in gie.user_agent
+    assert isinstance(gie.session, requests.Session)
     # The key is sent per request, never stored on the session.
     assert FAKE_KEY not in json.dumps(dict(gie.session.headers))
+    gie.close()
+
+
+def test_callers_session_keeps_its_user_agent() -> None:
+    """A caller's session that sets a User-Agent keeps it (force_user_agent off)."""
+    assert GIE.force_user_agent is False
+    session = FakeSession(FakeResponse(200, {"data": []}))
+    session.headers["User-Agent"] = "my-app/1.0"
+    with session_client(session) as gie:
+        gie._request("agsi")
+    assert session.calls[0]["headers"] == {"x-key": FAKE_KEY}
+    # The caller's session is left open and in place.
+    assert gie.session is cast("requests.Session", session)
+
+
+def test_request_log_line(caplog: pytest.LogCaptureFixture) -> None:
+    """Each request is logged at DEBUG with its label and query, never the key."""
+    session = FakeSession(FakeResponse(200, {"data": []}))
+    gie = session_client(session)
+    with caplog.at_level(logging.DEBUG, logger="pygie"):
+        gie._request("alsi", "about", [("show", "listing")])
+    assert "GET alsi/api/about show=listing" in caplog.text
+    assert FAKE_KEY not in caplog.text
 
 
 def test_key_is_redacted_from_logs(caplog: pytest.LogCaptureFixture) -> None:
@@ -122,7 +147,8 @@ def test_request_sends_key_header_and_always_asks_the_api() -> None:
     call = session.calls[0]
     assert call["url"] == "https://agsi.gie.eu/api"
     assert call["params"] == params
-    assert call["headers"] == {"x-key": FAKE_KEY}
+    assert call["headers"] == {"x-key": FAKE_KEY, "User-Agent": gie.user_agent}
+    assert call["timeout"] == pytest.approx(60.0)
     assert all(FAKE_KEY not in str(v) for k, v in params)
     assert gie._request("agsi", "", params) == payload
     assert len(session.calls) == 2
@@ -248,7 +274,6 @@ def test_server_errors_retry_through_the_throttle(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A 5xx retry waits on the throttle again."""
-    monkeypatch.setattr("wrapkit.http._jitter", lambda: 1.0)
     session = FakeSession(FakeResponse(503), FakeResponse(200, {"data": []}))
     gie = GIE(
         api_key=FAKE_KEY,
