@@ -57,20 +57,19 @@ Example:
 
 from __future__ import annotations
 
-import time  # Waits out GIE's 60-second block after a 429.
+import dataclasses  # Gives the 429 retries a budget of their own.
 from pathlib import Path  # Cross-platform paths for the outputs.
 from typing import TYPE_CHECKING, Any, Literal, overload, override
 
 import pandas as pd  # The tabular data type returned throughout.
-import requests  # HTTP client for the GIE APIs.
 
 # Shared plumbing of the wrappers (the client base, logging, frames, CLI).
 from wrapkit.client import BaseClient
 from wrapkit.frames import as_polars as _to_polars
-from wrapkit.http import RateLimit, RetryPolicy
+from wrapkit.http import AnswerRetry, RateLimit, RetryPolicy
 from wrapkit.incremental import read_existing, select_new, upsert
 from wrapkit.io import write_frame
-from wrapkit.log import RedactFilter, package_logger
+from wrapkit.log import package_logger
 
 from pygie.datasets import (
     _DATASET_LIST,
@@ -107,6 +106,8 @@ if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping, Sequence
 
     import polars as pl
+    import requests
+    from wrapkit.http import RetryEvent
     from wrapkit.io import FrameFormat
 
     from pygie.datasets import (
@@ -168,14 +169,9 @@ _LEVELS = ("country", "company", "facility")
 # them silent until an application (or the CLI) attaches a handler.
 _log = package_logger(_PACKAGE)
 
-# Names the key may appear under in a URL; masked after ``<name>=``.
+# Names the key may appear under in a URL; masked after ``<name>=`` in every
+# log record and, through ``GIE._mask``, in every error message.
 _KEY_NAMES = ("key", "x-key", "apikey", "api_key")
-
-# Masks the key in every error message this module raises: by value once
-# registered, and by pattern after ``key=``, ``x-key=``, ``apikey=`` or
-# ``api_key=`` in a URL. BaseClient installs the same masking on the HTTP
-# loggers and the package logger; this one is not installed on a logger.
-_REDACT = RedactFilter(_KEY_NAMES)
 
 
 # --------------------------------------------------------------------------- #
@@ -243,7 +239,10 @@ def _error_text(resp: requests.Response) -> str:
 
 def _http_error(resp: requests.Response, label: str) -> str:
     """
-    Return the key-free message of the error raised for an HTTP error answer.
+    Return the message of the error raised for an HTTP error answer.
+
+    The answer may echo the key: mask the message (``GIE._mask``) before
+    raising it.
 
     Args:
         resp (requests.Response): The failed answer.
@@ -252,9 +251,7 @@ def _http_error(resp: requests.Response, label: str) -> str:
     Returns:
         str: ``GIE API error (HTTP <status>) for <label>: <detail>``.
     """
-    return _REDACT.redact(
-        f"GIE API error (HTTP {resp.status_code}) for {label}: {_error_text(resp)}"
-    )
+    return f"GIE API error (HTTP {resp.status_code}) for {label}: {_error_text(resp)}"
 
 
 def _payload_error(payload: Mapping[str, Any]) -> str:
@@ -321,8 +318,9 @@ class GIE(BaseClient):
     rate_limit = RATE_LIMIT
     # One budget for AGSI+, ALSI and IIP: GIE counts calls per IP address.
     throttle_key = _THROTTLE_KEY
-    # 429s are handled in _request (GIE blocks for 60 s, with a budget of its
-    # own); wrapkit retries the 5xx answers and dropped connections.
+    # wrapkit retries the 5xx answers and dropped connections by these rules;
+    # a 429 is retried by _retry_answer (GIE blocks for 60 s), with a budget of
+    # its own (_retry_policy), and each such retry starts the request afresh.
     retry_policy = RetryPolicy(statuses=frozenset({500, 502, 503, 504}))
     logger = _log
     error_class = RuntimeError
@@ -334,6 +332,10 @@ class GIE(BaseClient):
     # A caller's session keeps a User-Agent of its own, as it always has; the
     # client's is sent otherwise.
     force_user_agent = False
+    # The request line is logged again before each retry of a 429 (which
+    # starts the request afresh), not before a retry of a 5xx or a dropped
+    # connection.
+    announce_retry_kinds = frozenset({"answer"})
 
     def __init__(
         self,
@@ -364,8 +366,6 @@ class GIE(BaseClient):
             max_retries=max_retries,
             session=session,
         )
-        # Should an error message ever quote the key, it is masked.
-        _REDACT.register(self._api_key)
         # Per-process memo of the company listings, by platform.
         self._listings: dict[str, list[dict[str, Any]]] = {}
 
@@ -391,22 +391,96 @@ class GIE(BaseClient):
         return self._api_key
 
     @override
+    def _retry_policy(self) -> RetryPolicy:
+        """
+        Give the retries of a 429 a budget of ``max_retries`` of their own.
+
+        A 429 is retried up to ``max_retries`` times per request whatever the
+        5xx answers and dropped connections before it used up, and each of
+        those retries starts the request afresh (:meth:`_retry_answer`), with
+        the whole of ``max_retries`` for the 5xx answers and dropped
+        connections again.
+
+        Returns:
+            RetryPolicy: ``retry_policy`` with the ``max_retries`` option,
+            and as many retries of a 429.
+        """
+        policy = super()._retry_policy()
+        return dataclasses.replace(policy, answer_retries=policy.max_retries)
+
+    @override
+    def _retry_answer(
+        self, resp: requests.Response, attempt: int
+    ) -> AnswerRetry | None:
+        """
+        Wait out GIE's block after a 429, then send the request afresh.
+
+        Args:
+            resp (requests.Response): The answer.
+            attempt (int): The attempt that got it, starting at 1.
+
+        Returns:
+            AnswerRetry | None: For a 429, the server's ``Retry-After`` or
+            GIE's 60-second block, with the request started afresh after
+            it; ``None`` for any other answer, or a ``Retry-After`` too long
+            to wait out (the 429 is then raised by :meth:`_check`).
+        """
+        del attempt  # every 429 waits the same, however many came before
+        wait = _block_wait(resp)
+        return None if wait is None else AnswerRetry(wait, restart=True)
+
+    @override
+    def _on_retry(self, event: RetryEvent) -> None:
+        """
+        Log a retry at WARNING; a 429 gets a line of its own.
+
+        Args:
+            event (RetryEvent): The retry.
+        """
+        if event.kind != "answer":
+            super()._on_retry(event)
+            return
+        self.logger.warning(
+            "GIE answered %s with 429 (rate limit); retrying in %.0fs (attempt %d/%d)",
+            event.label,
+            event.wait,
+            event.attempt,
+            event.attempts,
+        )
+
+    @override
+    def _transport_error(self, exc: BaseException, label: str) -> BaseException:
+        """
+        Turn a failed request into a short, key-free ``RuntimeError``.
+
+        Args:
+            exc (BaseException): The error ``requests`` raised, once the
+                retries are used up.
+            label (str): Secret-free name of the request.
+
+        Returns:
+            BaseException: A ``RuntimeError`` naming the request, with the
+            key masked; :meth:`_send` raises it without a cause.
+        """
+        return RuntimeError(self._mask(f"GIE request to {label} failed: {exc}"))
+
+    @override
     def _check(self, resp: requests.Response, label: str) -> None:
         """
         Turn an HTTP error answer into a short, key-free ``RuntimeError``.
 
-        A 429 is let through: :meth:`_request` waits out GIE's block and
-        retries it.
+        A 429 reaches it only once its retries are used up, or with a
+        ``Retry-After`` too long to wait out.
 
         Args:
             resp (requests.Response): The answer.
             label (str): Secret-free name of the request.
 
         Raises:
-            RuntimeError: If the API answers with an HTTP error other than 429.
+            RuntimeError: If the API answers with an HTTP error.
         """
-        if resp.status_code >= 400 and resp.status_code != 429:  # ruff: ignore[magic-value-comparison] - HTTP error statuses
-            raise RuntimeError(_http_error(resp, label))
+        if resp.status_code >= 400:  # ruff: ignore[magic-value-comparison] - HTTP error statuses
+            raise RuntimeError(self._mask(_http_error(resp, label)))
 
     @override
     def _decode_json(self, resp: requests.Response, label: str) -> Any:
@@ -426,7 +500,7 @@ class GIE(BaseClient):
         try:
             return resp.json()
         except ValueError:
-            msg = _REDACT.redact(
+            msg = self._mask(
                 f"GIE API answered {label} with something other than JSON: "
                 f"{resp.text.strip()[:200]}"
             )
@@ -440,9 +514,8 @@ class GIE(BaseClient):
 
         Calls the API through :meth:`~wrapkit.client.BaseClient._send` with
         the key in the ``x-key`` header (retrying 5xx answers and dropped
-        connections, every attempt through the throttle), waits out GIE's
-        block after a 429 and retries, and turns an error into a short,
-        key-free message.
+        connections, and a 429 after GIE's block, every attempt through the
+        throttle), and turns an error into a short, key-free message.
 
         Args:
             platform (str): ``agsi``, ``alsi`` or ``iip``.
@@ -461,33 +534,10 @@ class GIE(BaseClient):
         self._key()
         url = f"{BASE_URLS[platform]}/{path}" if path else BASE_URLS[platform]
         label = f"{platform}/api/{path}".rstrip("/")
-        retries = self._policy.max_retries
-        for attempt in range(1, retries + 2):
-            try:
-                resp = self._send("GET", url, params=list(params), label=label)
-            except requests.RequestException as exc:
-                # The context is dropped: the redacted text is all that leaves.
-                msg = _REDACT.redact(f"GIE request to {label} failed: {exc}")
-                raise RuntimeError(msg) from None
-            wait = _block_wait(resp)
-            if wait is None or attempt > retries:
-                break
-            _log.warning(
-                "GIE answered %s with 429 (rate limit); retrying in %.0fs "
-                "(attempt %d/%d)",
-                label,
-                wait,
-                attempt + 1,
-                retries + 1,
-            )
-            time.sleep(wait)
-        if resp.status_code >= 400:  # ruff: ignore[magic-value-comparison] - a 429 left after the last retry
-            raise RuntimeError(_http_error(resp, label))
+        resp = self._send("GET", url, params=list(params), label=label)
         payload = self._decode_json(resp, label)
         if isinstance(payload, dict) and payload.get("error"):
-            msg = _REDACT.redact(
-                f"GIE API error for {label}: {_payload_error(payload)}"
-            )
+            msg = self._mask(f"GIE API error for {label}: {_payload_error(payload)}")
             raise RuntimeError(msg)
         return payload
 

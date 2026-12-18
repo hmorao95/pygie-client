@@ -29,7 +29,7 @@ def instant_throttle(
 
     The throttle's history is shared per key across clients, so without the
     reset one test's requests would delay the next. Tests that check waits
-    patch ``time.sleep`` again with a recorder.
+    ask for ``wrapkit_sleeps`` themselves to read them.
 
     Args:
         wrapkit_fresh_throttles (None): Clears the shared throttle history.

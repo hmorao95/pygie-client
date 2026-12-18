@@ -105,7 +105,7 @@ def test_request_log_line(caplog: pytest.LogCaptureFixture) -> None:
 
 def test_key_is_redacted_from_logs(caplog: pytest.LogCaptureFixture) -> None:
     """A registered key is masked in URLs, headers and messages of every HTTP logger."""
-    GIE(api_key=FAKE_KEY)  # registers the key with the filter
+    gie = GIE(api_key=FAKE_KEY)  # registers the key with the filter
     lines = [
         (
             "urllib3.connectionpool",
@@ -131,10 +131,12 @@ def test_key_is_redacted_from_logs(caplog: pytest.LogCaptureFixture) -> None:
     assert "key=***" in caplog.text
     assert "'x-key': '***'" in caplog.text
     assert "leak ***" in caplog.text
-    # An unregistered key is still masked after "key=" in a URL.
-    assert client_module._REDACT.redact(
-        "https://agsi.gie.eu/api?key=other123&page=1"
-    ) == ("https://agsi.gie.eu/api?key=***&page=1")
+    # In the client's error messages too, and an unregistered key is still
+    # masked after "key=" in a URL.
+    assert gie._mask(f"x-key={FAKE_KEY} {FAKE_KEY}") == "x-key=*** ***"
+    assert gie._mask("https://agsi.gie.eu/api?key=other123&page=1") == (
+        "https://agsi.gie.eu/api?key=***&page=1"
+    )
 
 
 def test_request_sends_key_header_and_always_asks_the_api() -> None:
@@ -225,10 +227,11 @@ def test_http_error_shapes() -> None:
         gie._request("iip")
 
 
-def test_retries_on_rate_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_retries_on_rate_limit(
+    monkeypatch: pytest.MonkeyPatch, wrapkit_sleeps: list[float]
+) -> None:
     """A 429 with Retry-After is waited out in full and retried through the throttle."""
-    sleeps: list[float] = []
-    monkeypatch.setattr("pygie.client.time.sleep", sleeps.append)
+    sleeps = wrapkit_sleeps
     session = FakeSession(limited("90"), FakeResponse(200, {"data": []}))
     gie = session_client(session, max_retries=2)
     turns = count_turns(gie, monkeypatch)
@@ -238,11 +241,10 @@ def test_retries_on_rate_limit(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_rate_limit_without_retry_after_waits_out_the_block(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, wrapkit_sleeps: list[float]
 ) -> None:
     """A bare 429 waits GIE's 60-second block, not a short back-off."""
-    sleeps: list[float] = []
-    monkeypatch.setattr("pygie.client.time.sleep", sleeps.append)
+    sleeps = wrapkit_sleeps
     session = FakeSession(limited(), limited(), FakeResponse(200, {"data": []}))
     gie = session_client(session, max_retries=2)
     turns = count_turns(gie, monkeypatch)
@@ -252,11 +254,10 @@ def test_rate_limit_without_retry_after_waits_out_the_block(
 
 
 def test_rate_limit_not_retried_past_the_budget(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, wrapkit_sleeps: list[float]
 ) -> None:
     """Retries end at max_retries, or at once for a Retry-After over 120 s."""
-    sleeps: list[float] = []
-    monkeypatch.setattr("pygie.client.time.sleep", sleeps.append)
+    sleeps = wrapkit_sleeps
     session = FakeSession(limited(), limited(), limited("600"))
     gie = session_client(session, max_retries=1)
     turns = count_turns(gie, monkeypatch)
@@ -268,6 +269,82 @@ def test_rate_limit_not_retried_past_the_budget(
     assert sleeps == [60.0]
     assert session.responses == []
     assert len(turns) == 3
+
+
+def test_rate_limit_retry_starts_the_request_afresh(
+    monkeypatch: pytest.MonkeyPatch,
+    wrapkit_sleeps: list[float],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """After a 429 the 5xx retries, their back-off and the numbering start over."""
+    session = FakeSession(
+        FakeResponse(503),
+        FakeResponse(503),
+        limited(),
+        FakeResponse(503),
+        FakeResponse(503),
+        FakeResponse(200, {"data": []}),
+    )
+    gie = session_client(session, max_retries=2)
+    turns = count_turns(gie, monkeypatch)
+    with caplog.at_level(logging.DEBUG, logger="pygie"):
+        assert gie._request("iip") == {"data": []}
+    assert wrapkit_sleeps == [1.0, 2.0, 60.0, 1.0, 2.0]
+    assert len(turns) == len(session.calls) == 6
+    warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+    assert warnings == [
+        "Retrying GET iip/api in 1.0s (attempt 2/3): HTTP 503",
+        "Retrying GET iip/api in 2.0s (attempt 3/3): HTTP 503",
+        "GIE answered iip/api with 429 (rate limit); retrying in 60s (attempt 2/3)",
+        "Retrying GET iip/api in 1.0s (attempt 2/3): HTTP 503",
+        "Retrying GET iip/api in 2.0s (attempt 3/3): HTTP 503",
+    ]
+    # The request line is logged again after the 429 only.
+    lines = [r.getMessage() for r in caplog.records if r.levelname == "DEBUG"]
+    assert [line for line in lines if line.startswith("GET ")] == [
+        "GET iip/api ",
+        "GET iip/api ",
+    ]
+
+
+def test_rate_limit_retries_have_their_own_budget(
+    monkeypatch: pytest.MonkeyPatch, wrapkit_sleeps: list[float]
+) -> None:
+    """Dropped connections around a 429 each get the whole budget; 429s their own."""
+    session = FakeSession(
+        requests.ConnectionError("down"),
+        limited("5"),
+        requests.ConnectionError("down"),
+        limited("5"),
+        FakeResponse(200, {"data": []}),
+    )
+    gie = session_client(session, max_retries=2)
+    assert gie._request("agsi") == {"data": []}
+    assert wrapkit_sleeps == [1.0, 5.0, 1.0, 5.0]
+    # A third 429 is one too many for max_retries=2.
+    session = FakeSession(limited("5"), limited("5"), limited("5"), limited("5"))
+    gie = session_client(session, max_retries=2)
+    with pytest.raises(RuntimeError, match=r"GIE API error \(HTTP 429\) for agsi/api"):
+        gie._request("agsi")
+    assert len(session.calls) == 3
+
+
+def test_failed_request_is_a_runtime_error_without_its_cause(
+    wrapkit_sleeps: list[float],
+) -> None:
+    """A dropped connection, once retried, is a key-free RuntimeError with no cause."""
+    session = FakeSession(
+        *[requests.ConnectionError(f"refused for key={FAKE_KEY}")] * 2
+    )
+    gie = session_client(session, max_retries=1)
+    with pytest.raises(RuntimeError) as excinfo:
+        gie._request("alsi", "about")
+    assert str(excinfo.value) == (
+        "GIE request to alsi/api/about failed: refused for key=***"
+    )
+    assert excinfo.value.__cause__ is None
+    assert excinfo.value.__context__ is None
+    assert wrapkit_sleeps == [1.0]
 
 
 def test_server_errors_retry_through_the_throttle(

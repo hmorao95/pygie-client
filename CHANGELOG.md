@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ### Changed
 
+- Require wrapkit 0.9 (`wrapkit>=0.9,<0.10`).
 - Require wrapkit 0.8 (`wrapkit>=0.8,<0.9`).
 - `GIE` is built on wrapkit's `BaseClient` (`wrapkit.client`), which now
   provides the session handling, the User-Agent, the timeout, the throttle,
@@ -28,6 +29,19 @@ and this project adheres to [Semantic Versioning](https://semver.org).
     client's;
   - the DEBUG request line (`GET <platform>/api/<path> <query>`) is logged
     again before each retry of a 429, not only once.
+- The retries of a 429 (GIE's 60-second block) are now wrapkit's too: they
+  happen inside `BaseClient._send`, through wrapkit 0.9's answer retries,
+  rather than in a loop of the client's own around it. They keep their own
+  budget of `max_retries`, and each still starts the request afresh, with
+  the whole `max_retries` for 5xx answers and dropped connections again;
+  the waits, the WARNING lines, the errors and their messages are
+  unchanged, and the DEBUG request line is still logged again before a
+  429's retry only (wrapkit 0.9's `announce_retry_kinds`). One small
+  difference: when a 429's `Retry-After` is shorter than the throttle's
+  interval, the throttle's DEBUG line (`Throttling: sleeping ...`) now
+  comes before the request line of the retry rather than after it. Error
+  messages are masked by the client's own redaction filter (`_mask`), so
+  the module no longer has one of its own.
 
 ### Added
 

@@ -42,7 +42,7 @@ Shared plumbing comes from [`wrapkit`](https://github.com/hmorao95/wrapkit),
 pinned by git tag in `pyproject.toml`: the package logger, secret redaction
 (`RedactFilter`), the client base class (`wrapkit.client.BaseClient`: the
 session and its closing, the User-Agent, the timeout, the throttle, the
-retries of 5xx answers and dropped connections, the key header and the
+retries of 429 and 5xx answers and dropped connections, the key header and the
 request log line, configured by class attributes such as `rate_limit`,
 `retry_policy`, `key_env`, `key_header` and `force_user_agent`), the CLI log
 handlers and the `main()` runner, period parsing, snake_case names, the tidy frame and polars
@@ -114,23 +114,26 @@ floor. CI sets `UV_PYTHON` to the same version for the job.
 - **Typing**: `mypy --strict` and `ty` must pass; annotate everything.
 - **Exceptions**: assign the message to a `msg` variable, then `raise` (ruff `EM`).
 - **HTTP**: every request goes through the single `GIE._request` choke point,
-  which checks the key, sends the request with `BaseClient._send`, waits out
-  GIE's 60-second block after a 429 (a loop of its own, with its own
-  `max_retries` budget and WARNING line, around `_send`) and handles GIE's
-  error answers. Behaviour specific to GIE lives in documented `BaseClient`
-  hooks: `_check` (a short, key-free `RuntimeError` for an error answer, a
-  429 let through to that loop) and `_decode_json` (an answer that is not
-  JSON); never override other private `BaseClient` methods.
+  which checks the key, sends the request with `BaseClient._send` and
+  handles GIE's error payloads. Behaviour specific to GIE lives in
+  documented `BaseClient` hooks: `_retry_answer` (wait out GIE's 60-second
+  block after a 429, then start the request afresh with
+  `AnswerRetry(wait, restart=True)`), `_retry_policy` (those retries get a
+  budget of their own, `answer_retries`, of `max_retries`), `_on_retry` (the
+  429's own WARNING line; `announce_retry_kinds = frozenset({"answer"})`
+  logs the request line again before it), `_transport_error` (a key-free
+  `RuntimeError` for a failed request), `_check` (a short, key-free
+  `RuntimeError` for an error answer) and `_decode_json` (an answer that is
+  not JSON); never override other private `BaseClient` methods.
   `force_user_agent` is off: a caller's session that sets a User-Agent keeps
   it. Tests mock that method (the `client` fixture) or put a fake session
   underneath it; never hit the network in the default test run.
 - **Secrets**: the API key travels only in the `x-key` header, added per
   request (never to the session's headers). It is never logged, written to a
   file, printed, or part of a URL. Every error message built in
-  `_request` and the hooks passes through `_REDACT.redact` (a filter not
-  installed on a logger), and `BaseClient` (through `key_params`) installs a
-  `RedactFilter` that masks the key on the HTTP and package loggers as a
-  safety net. Never add a CLI flag for
+  `_request` and the hooks passes through `self._mask`, and `BaseClient`
+  (through `key_params`) installs the same `RedactFilter` on the HTTP and
+  package loggers as a safety net. Never add a CLI flag for
   the key.
 - **Rate limit**: GIE blocks a key for 60 s after 60 calls in a minute; keep
   the default throttle below one call a second.
