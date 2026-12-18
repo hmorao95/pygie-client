@@ -1,50 +1,50 @@
-"""Tests for pygie.client; the network is faked throughout."""
+"""This module tests pygie.client; the network is faked throughout."""
 
-from __future__ import annotations
+from __future__ import annotations  # For postponed evaluation of annotations
 
-import json
-import logging
-import math
-import sys
-from pathlib import Path
-from typing import cast
+import json  # For JSON bodies and written records
+import logging  # For log levels
+import math  # For checking NaN values
+import sys  # For hiding polars from the import system
+from pathlib import Path  # For the temporary output paths
+from typing import cast  # For typed fakes
 
-import pandas as pd
-import polars as pl
-import pytest
-import requests
+import pandas as pd  # For reading back the written files
+import polars as pl  # For the polars frame type
+import pytest  # For fixtures, monkeypatching and raises
+import requests  # For sessions and transport errors
 
-import pygie
+import pygie  # For the package-level rate limit
 from fakes import (
-    BCN,
-    CTG,
-    ES,
-    ES_GROUP,
-    ES_LNG,
-    ES_LNG2,
-    FAKE_KEY,
-    FR,
-    FR_A,
-    FR_B,
-    MUG,
-    PT,
-    FakeGIE,
-    FakeResponse,
-    FakeSession,
-    count_turns,
-    limited,
-    series_queries,
-    session_client,
+    BCN,  # For the Barcelona fixture terminal code
+    CTG,  # For the Cartagena fixture terminal code
+    ES,  # For the Spanish fixture company code
+    ES_GROUP,  # For a Spanish fixture facility code
+    ES_LNG,  # For the Spanish LNG fixture company code
+    ES_LNG2,  # For a second Spanish LNG company code
+    FAKE_KEY,  # For the fake key
+    FR,  # For the French fixture company code
+    FR_A,  # For a French fixture facility code
+    FR_B,  # For another French facility code
+    MUG,  # For the Mugardos fixture terminal code
+    PT,  # For the Portuguese fixture company code
+    FakeGIE,  # For the fake API client
+    FakeResponse,  # For canned responses
+    FakeSession,  # For the fake session
+    count_turns,  # For counting the throttle's turns
+    limited,  # For a rate-limited answer
+    series_queries,  # For the series requests made
+    session_client,  # For a client on a fake session
 )
-from pygie import GIE, KEY_ENV
-from pygie import client as client_module
+from pygie import GIE, KEY_ENV  # For the client and the key variable
+from pygie import client as client_module  # For the module's private helpers
 
 
 # --------------------------------------------------------------------------- #
 # Key handling and redaction
 # --------------------------------------------------------------------------- #
 def test_key_from_environment_and_argument(monkeypatch: pytest.MonkeyPatch) -> None:
-    """GIE_API_KEY wins over GIE_APIKEY; an explicit argument wins over both."""
+    """This function checks that GIE_API_KEY wins over GIE_APIKEY; an explicit argument wins over both."""
     monkeypatch.setenv("GIE_APIKEY", "cran-style-key-123456")
     assert GIE()._key() == "cran-style-key-123456"
     monkeypatch.setenv(KEY_ENV, f" {FAKE_KEY} ")
@@ -56,7 +56,7 @@ def test_key_from_environment_and_argument(monkeypatch: pytest.MonkeyPatch) -> N
 
 
 def test_missing_key_fails_before_any_request() -> None:
-    """Without a key no request is sent; the message says how to get one."""
+    """This function checks that without a key no request is sent; the message says how to get one."""
     session = FakeSession()
     gie = session_client(session, api_key=None)
     with pytest.raises(
@@ -68,7 +68,7 @@ def test_missing_key_fails_before_any_request() -> None:
 
 
 def test_repr_hides_key() -> None:
-    """The repr says whether a key is set, never what it is."""
+    """This function checks that the repr says whether a key is set, never what it is."""
     gie = GIE(api_key=FAKE_KEY)
     assert FAKE_KEY not in repr(gie)
     assert repr(gie) == "GIE(api_key=set, timeout=60.0)"
@@ -82,7 +82,7 @@ def test_repr_hides_key() -> None:
 
 
 def test_callers_session_keeps_its_user_agent() -> None:
-    """A caller's session that sets a User-Agent keeps it (force_user_agent off)."""
+    """This function checks that a caller's session that sets a User-Agent keeps it (force_user_agent off)."""
     assert GIE.force_user_agent is False
     session = FakeSession(FakeResponse(200, {"data": []}))
     session.headers["User-Agent"] = "my-app/1.0"
@@ -94,7 +94,7 @@ def test_callers_session_keeps_its_user_agent() -> None:
 
 
 def test_request_log_line(caplog: pytest.LogCaptureFixture) -> None:
-    """Each request is logged at DEBUG with its label and query, never the key."""
+    """This function checks that each request is logged at DEBUG with its label and query, never the key."""
     session = FakeSession(FakeResponse(200, {"data": []}))
     gie = session_client(session)
     with caplog.at_level(logging.DEBUG, logger="pygie"):
@@ -104,7 +104,7 @@ def test_request_log_line(caplog: pytest.LogCaptureFixture) -> None:
 
 
 def test_key_is_redacted_from_logs(caplog: pytest.LogCaptureFixture) -> None:
-    """A registered key is masked in URLs, headers and messages of every HTTP logger."""
+    """This function checks that a registered key is masked in URLs, headers and messages of every HTTP logger."""
     gie = GIE(api_key=FAKE_KEY)  # registers the key with the filter
     lines = [
         (
@@ -140,7 +140,7 @@ def test_key_is_redacted_from_logs(caplog: pytest.LogCaptureFixture) -> None:
 
 
 def test_request_sends_key_header_and_always_asks_the_api() -> None:
-    """The key goes in the x-key header only; a repeat asks the API again."""
+    """This function checks that the key goes in the x-key header only; a repeat asks the API again."""
     payload = {"last_page": 1, "total": 1, "data": [{"name": "EU"}]}
     session = FakeSession(FakeResponse(200, payload), FakeResponse(200, payload))
     gie = session_client(session)
@@ -157,7 +157,7 @@ def test_request_sends_key_header_and_always_asks_the_api() -> None:
 
 
 def test_error_payload_with_status_200() -> None:
-    """GIE's HTTP 200 'access denied' answer is an error, not data."""
+    """This function checks that GIE's HTTP 200 'access denied' answer is an error, not data."""
     denied = {
         "last_page": 0,
         "total": 0,
@@ -188,7 +188,7 @@ def test_error_payload_with_status_200() -> None:
 
 
 def test_errors_never_quote_the_key() -> None:
-    """An answer or exception that echoes the key is reported with it masked."""
+    """This function checks that an answer or exception that echoes the key is reported with it masked."""
     session = FakeSession(
         FakeResponse(200, {"error": "denied", "message": f"bad key {FAKE_KEY}"}),
         FakeResponse(403, {"message": f"forbidden for {FAKE_KEY}"}),
@@ -212,7 +212,7 @@ def test_errors_never_quote_the_key() -> None:
 
 
 def test_http_error_shapes() -> None:
-    """HTTP errors give a short message whatever the body."""
+    """This function checks that HTTP errors give a short message whatever the body."""
     session = FakeSession(
         FakeResponse(500, None, ""),
         FakeResponse(400, ["odd"]),
@@ -230,7 +230,7 @@ def test_http_error_shapes() -> None:
 def test_retries_on_rate_limit(
     monkeypatch: pytest.MonkeyPatch, wrapkit_sleeps: list[float]
 ) -> None:
-    """A 429 with Retry-After is waited out in full and retried through the throttle."""
+    """This function checks that a 429 with Retry-After is waited out in full and retried through the throttle."""
     sleeps = wrapkit_sleeps
     session = FakeSession(limited("90"), FakeResponse(200, {"data": []}))
     gie = session_client(session, max_retries=2)
@@ -243,7 +243,7 @@ def test_retries_on_rate_limit(
 def test_rate_limit_without_retry_after_waits_out_the_block(
     monkeypatch: pytest.MonkeyPatch, wrapkit_sleeps: list[float]
 ) -> None:
-    """A bare 429 waits GIE's 60-second block, not a short back-off."""
+    """This function checks that a bare 429 waits GIE's 60-second block, not a short back-off."""
     sleeps = wrapkit_sleeps
     session = FakeSession(limited(), limited(), FakeResponse(200, {"data": []}))
     gie = session_client(session, max_retries=2)
@@ -256,7 +256,7 @@ def test_rate_limit_without_retry_after_waits_out_the_block(
 def test_rate_limit_not_retried_past_the_budget(
     monkeypatch: pytest.MonkeyPatch, wrapkit_sleeps: list[float]
 ) -> None:
-    """Retries end at max_retries, or at once for a Retry-After over 120 s."""
+    """This function checks that retries end at max_retries, or at once for a Retry-After over 120 s."""
     sleeps = wrapkit_sleeps
     session = FakeSession(limited(), limited(), limited("600"))
     gie = session_client(session, max_retries=1)
@@ -276,7 +276,7 @@ def test_rate_limit_retry_starts_the_request_afresh(
     wrapkit_sleeps: list[float],
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """After a 429 the 5xx retries, their back-off and the numbering start over."""
+    """This function checks that after a 429 the 5xx retries, their back-off and the numbering start over."""
     session = FakeSession(
         FakeResponse(503),
         FakeResponse(503),
@@ -310,7 +310,7 @@ def test_rate_limit_retry_starts_the_request_afresh(
 def test_rate_limit_retries_have_their_own_budget(
     monkeypatch: pytest.MonkeyPatch, wrapkit_sleeps: list[float]
 ) -> None:
-    """Dropped connections around a 429 each get the whole budget; 429s their own."""
+    """This function checks that dropped connections around a 429 each get the whole budget; 429s their own."""
     session = FakeSession(
         requests.ConnectionError("down"),
         limited("5"),
@@ -332,7 +332,7 @@ def test_rate_limit_retries_have_their_own_budget(
 def test_failed_request_is_a_runtime_error_without_its_cause(
     wrapkit_sleeps: list[float],
 ) -> None:
-    """A dropped connection, once retried, is a key-free RuntimeError with no cause."""
+    """This function checks that a dropped connection, once retried, is a key-free RuntimeError with no cause."""
     session = FakeSession(
         *[requests.ConnectionError(f"refused for key={FAKE_KEY}")] * 2
     )
@@ -350,7 +350,7 @@ def test_failed_request_is_a_runtime_error_without_its_cause(
 def test_server_errors_retry_through_the_throttle(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A 5xx retry waits on the throttle again."""
+    """This function checks that a 5xx retry waits on the throttle again."""
     session = FakeSession(FakeResponse(503), FakeResponse(200, {"data": []}))
     gie = GIE(
         api_key=FAKE_KEY,
@@ -366,7 +366,7 @@ def test_server_errors_retry_through_the_throttle(
 def test_repeated_requests_each_wait_on_the_throttle(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A repeated request goes to the API again and waits its turn."""
+    """This function checks that a repeated request goes to the API again and waits its turn."""
     session = FakeSession(
         FakeResponse(200, {"data": []}), FakeResponse(200, {"data": []})
     )
@@ -378,7 +378,7 @@ def test_repeated_requests_each_wait_on_the_throttle(
 
 
 def test_every_page_waits_on_the_throttle(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Paging sends one throttled request per page."""
+    """This function checks that paging sends one throttled request per page."""
     session = FakeSession(
         FakeResponse(200, {"last_page": 2, "data": [{"a": "1"}]}),
         FakeResponse(200, {"last_page": 2, "data": [{"a": "2"}]}),
@@ -390,7 +390,7 @@ def test_every_page_waits_on_the_throttle(monkeypatch: pytest.MonkeyPatch) -> No
 
 
 def test_rate_limit_is_gies_published_limit() -> None:
-    """RATE_LIMIT states 60 calls a minute and where GIE says so."""
+    """This function checks that RATE_LIMIT states 60 calls a minute and where GIE says so."""
     assert pygie.RATE_LIMIT.per_minute == 60
     assert pygie.RATE_LIMIT.interval == pytest.approx(1.0)
     assert "GIE_API_documentation" in pygie.RATE_LIMIT.source
@@ -398,7 +398,7 @@ def test_rate_limit_is_gies_published_limit() -> None:
 
 
 def test_default_throttle_stays_under_sixty_a_minute() -> None:
-    """The default rate (0.9 a second) is slower than the limit."""
+    """This function checks that the default rate (0.9 a second) is slower than the limit."""
     gie = GIE(api_key=FAKE_KEY)
     assert gie._throttle.interval == pytest.approx(1 / 0.9)
     assert gie._throttle.limit is pygie.RATE_LIMIT
@@ -406,13 +406,13 @@ def test_default_throttle_stays_under_sixty_a_minute() -> None:
 
 @pytest.mark.parametrize("rate", [None, 0])
 def test_throttle_cannot_be_turned_off(rate: float | None) -> None:
-    """None or 0 means the limit's own rate: one call a second."""
+    """This function checks that None or 0 means the limit's own rate: one call a second."""
     gie = GIE(api_key=FAKE_KEY, requests_per_second=rate)
     assert gie._throttle.interval == pytest.approx(1.0)
 
 
 def test_slower_rate_allowed_faster_rate_rejected() -> None:
-    """A slower rate is kept; one above 60 a minute raises RateLimitError."""
+    """This function checks that a slower rate is kept; one above 60 a minute raises RateLimitError."""
     slow = GIE(api_key=FAKE_KEY, requests_per_second=0.5)
     assert slow._throttle.interval == pytest.approx(2.0)
     with pytest.raises(pygie.RateLimitError, match=r"every 1 s"):
@@ -420,7 +420,7 @@ def test_slower_rate_allowed_faster_rate_rejected() -> None:
 
 
 def test_platforms_and_clients_share_one_budget() -> None:
-    """GIE counts calls per IP, so every client shares one throttle history."""
+    """This function checks that GIE counts calls per IP, so every client shares one throttle history."""
     one = GIE(api_key=FAKE_KEY)
     two = GIE(api_key="another-key-123456", requests_per_second=0.5)
     assert one._throttle._state is two._throttle._state
@@ -432,7 +432,7 @@ def test_platforms_and_clients_share_one_budget() -> None:
 def test_pages_follow_last_page(
     client: GIE, fake: FakeGIE, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Every page up to last_page is fetched, with size and page set."""
+    """This function checks that every page up to last_page is fetched, with size and page set."""
     monkeypatch.setattr(client_module, "_PAGE_SIZE", 5)
     rows = client._pages("agsi", "", [("country", "ES")])
     assert len(rows) == 12
@@ -443,7 +443,7 @@ def test_pages_follow_last_page(
 def test_pages_reject_bad_envelope_and_cap(
     client: GIE, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """A payload without a data list is an error; runaway paging stops."""
+    """This function checks that a payload without a data list is an error; runaway paging stops."""
     monkeypatch.setattr(
         GIE, "_request", lambda self, *a, **k: ["not", "an", "envelope"]
     )
@@ -462,7 +462,7 @@ def test_pages_reject_bad_envelope_and_cap(
 # Listings
 # --------------------------------------------------------------------------- #
 def test_companies(client: GIE, fake: FakeGIE) -> None:
-    """Companies are listed per platform, filtered by country, fetched once."""
+    """This function checks that companies are listed per platform, filtered by country, fetched once."""
     table = client.companies()
     assert list(table.columns) == [
         "country",
@@ -483,7 +483,7 @@ def test_companies(client: GIE, fake: FakeGIE) -> None:
 
 
 def test_facilities(client: GIE) -> None:
-    """Facilities carry their company, type and operating dates."""
+    """This function checks that facilities carry their company, type and operating dates."""
     table = client.facilities("storage")
     assert list(table.columns) == [
         "country",
@@ -512,7 +512,7 @@ def test_facilities(client: GIE) -> None:
 # Time series
 # --------------------------------------------------------------------------- #
 def test_storage_country_frame(client: GIE, fake: FakeGIE) -> None:
-    """A country series is typed, sorted by day and complete."""
+    """This function checks that a country series is typed, sorted by day and complete."""
     frame = client.storage("es", start="2024-01-01", end="2024-01-12")
     assert series_queries(fake) == [
         {
@@ -551,7 +551,7 @@ def test_storage_country_frame(client: GIE, fake: FakeGIE) -> None:
 
 
 def test_storage_default_region_and_countries(client: GIE, fake: FakeGIE) -> None:
-    """No entity is the EU aggregate; several countries are fetched one by one."""
+    """This function checks that no entity is the EU aggregate; several countries are fetched one by one."""
     eu = client.storage()
     assert set(eu["region"]) == {"eu"}
     assert set(eu["name"]) == {"EU"}
@@ -567,7 +567,7 @@ def test_storage_default_region_and_countries(client: GIE, fake: FakeGIE) -> Non
 def test_empty_country_filter_is_refused(
     client: GIE, fake: FakeGIE, country: str | list[str]
 ) -> None:
-    """A country filter given but empty raises instead of widening the call."""
+    """This function checks that a country filter given but empty raises instead of widening the call."""
     with pytest.raises(ValueError, match="holds no country code"):
         client.storage(country=country, start="2024-01-01")
     with pytest.raises(ValueError, match="holds no country code"):
@@ -578,7 +578,7 @@ def test_empty_country_filter_is_refused(
 
 
 def test_storage_company_and_facility_lookup(client: GIE, fake: FakeGIE) -> None:
-    """A company or facility gets its country (and company) from the listing."""
+    """This function checks that a company or facility gets its country (and company) from the listing."""
     company = client.storage(company=FR, start="2024-01-12")
     assert series_queries(fake)[-1]["country"] == "FR"
     assert list(company["company"]) == [FR]
@@ -601,7 +601,7 @@ def test_storage_company_and_facility_lookup(client: GIE, fake: FakeGIE) -> None
 
 
 def test_storage_levels(client: GIE, fake: FakeGIE) -> None:
-    """level= expands to every company, facility or country of the listing."""
+    """This function checks that level= expands to every company, facility or country of the listing."""
     facilities = client.storage("FR", level="facility", start="2024-01-11")
     assert sorted(set(facilities["facility"])) == [FR_A, FR_B]
     assert len(facilities) == 4
@@ -618,7 +618,7 @@ def test_storage_levels(client: GIE, fake: FakeGIE) -> None:
 
 
 def test_storage_argument_errors(client: GIE) -> None:
-    """Contradictory or unknown entities fail before fetching data."""
+    """This function checks that contradictory or unknown entities fail before fetching data."""
     with pytest.raises(ValueError, match="region selects an aggregate"):
         client.storage("ES", region="eu")
     with pytest.raises(ValueError, match="level must be one of"):
@@ -642,7 +642,7 @@ def test_storage_argument_errors(client: GIE) -> None:
 
 
 def test_dates_are_also_filtered_locally(client: GIE, fake: FakeGIE) -> None:
-    """Should the API ignore from/to, the client still keeps only the asked days."""
+    """This function checks that the client keeps only the asked days even if the API ignores from/to."""
     fake.ignore_dates = True
     frame = client.storage("ES", start="2024-01-03", end="2024-01-04")
     assert [f"{d:%d}" for d in frame["date"]] == ["03", "04"]
@@ -651,7 +651,7 @@ def test_dates_are_also_filtered_locally(client: GIE, fake: FakeGIE) -> None:
 def test_series_skip_records_without_a_day(
     client: GIE, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A record without a readable gas day is dropped; an empty answer gives the columns."""
+    """This function checks that a record without a readable gas day is dropped; an empty answer gives the columns."""
     monkeypatch.setattr(
         GIE,
         "_request",
@@ -667,7 +667,7 @@ def test_series_skip_records_without_a_day(
 
 
 def test_lng_frame(client: GIE, fake: FakeGIE) -> None:
-    """ALSI arrays become inventory_lng/gwh and dtmi_lng/gwh columns."""
+    """This function checks that ALSI arrays become inventory_lng/gwh and dtmi_lng/gwh columns."""
     frame = client.lng("ES", level="facility", start="2024-01-12")
     assert list(frame["name"]) == ["Barcelona", "Cartagena", "Mugardos"]
     assert set(frame["facility_type"]) == {"LAND"}
@@ -684,7 +684,7 @@ def test_lng_frame(client: GIE, fake: FakeGIE) -> None:
 def test_unexpected_fields_are_kept(
     client: GIE, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A field GIE adds later is kept after the known columns."""
+    """This function checks that a field GIE adds later is kept after the known columns."""
     record = {
         "gasDayStart": "2024-01-01",
         "gasInStorage": "1.0",
@@ -700,7 +700,7 @@ def test_unexpected_fields_are_kept(
 
 
 def test_tidy_shape(client: GIE) -> None:
-    """tidy=True gives the shared long shape with units."""
+    """This function checks that tidy=True gives the shared long shape with units."""
     tidy = client.storage("ES", end="2024-01-02", tidy=True)
     assert list(tidy.columns) == [
         "date",
@@ -728,7 +728,7 @@ def test_tidy_shape(client: GIE) -> None:
 
 
 def test_polars_output(client: GIE) -> None:
-    """as_polars=True returns polars for every fetcher."""
+    """This function checks that as_polars=True returns polars for every fetcher."""
     frame = client.storage("ES", as_polars=True)
     assert isinstance(frame, pl.DataFrame)
     assert frame.height == 12
@@ -741,7 +741,7 @@ def test_polars_output(client: GIE) -> None:
 def test_polars_missing_gives_hint(
     client: GIE, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Without polars the error names the extra to install."""
+    """This function checks that without polars the error names the extra to install."""
     monkeypatch.setitem(sys.modules, "polars", None)
     with pytest.raises(ImportError, match=r"pygie-client\[polars\]"):
         client.storage("ES", as_polars=True)
@@ -751,7 +751,7 @@ def test_polars_missing_gives_hint(
 # Unavailability and UMMs
 # --------------------------------------------------------------------------- #
 def test_storage_unavailability(client: GIE, fake: FakeGIE) -> None:
-    """Storage reports are flattened, typed and sorted by start."""
+    """This function checks that storage reports are flattened, typed and sorted by start."""
     frame = client.unavailability(
         start="2024-01", end="2024-03", kind="Planned", end_flag="estimate"
     )
@@ -788,7 +788,7 @@ def test_storage_unavailability(client: GIE, fake: FakeGIE) -> None:
 
 
 def test_lng_unavailability_by_country(client: GIE, fake: FakeGIE) -> None:
-    """LNG reports carry the unavailable send-out capacity."""
+    """This function checks that LNG reports carry the unavailable send-out capacity."""
     frame = client.unavailability("lng", "ES", ES_LNG2, MUG, kind="unplanned")
     assert fake.calls[-1][2] == {
         "country": "ES",
@@ -810,7 +810,7 @@ def test_lng_unavailability_by_country(client: GIE, fake: FakeGIE) -> None:
 
 
 def test_umm(client: GIE, fake: FakeGIE) -> None:
-    """UMMs are flattened, filtered by the documented parameters and sorted."""
+    """This function checks that UMMs are flattened, filtered by the documented parameters and sorted."""
     frame = client.umm(
         "2024-01",
         "2024-01",
@@ -859,7 +859,7 @@ def test_umm(client: GIE, fake: FakeGIE) -> None:
 # Generic access and writers
 # --------------------------------------------------------------------------- #
 def test_get_data_dispatches(client: GIE) -> None:
-    """get_data reaches every dataset by key, always as pandas."""
+    """This function checks that get_data reaches every dataset by key, always as pandas."""
     assert len(client.get_data("storage", country="ES", as_polars=True)) == 12
     assert len(client.get_data("lng", country="ES", company=ES_LNG, facility=BCN)) == 12
     assert len(client.get_data("storage_unavailability")) == 2
@@ -870,7 +870,7 @@ def test_get_data_dispatches(client: GIE) -> None:
 
 
 def test_writers(client: GIE, tmp_path: Path) -> None:
-    """Every writer fetches and writes one format."""
+    """This function checks that every writer fetches and writes one format."""
     csv = client.to_csv(tmp_path / "s.csv", "storage", country="ES")
     assert len(pd.read_csv(csv)) == 12
     xlsx = client.to_excel(tmp_path / "s.xlsx", "storage", country="ES", tidy=True)
@@ -885,7 +885,7 @@ def test_writers(client: GIE, tmp_path: Path) -> None:
 # Incremental updates
 # --------------------------------------------------------------------------- #
 def test_new_observations(client: GIE, fake: FakeGIE, tmp_path: Path) -> None:
-    """Only new and revised rows come back."""
+    """This function checks that only new and revised rows come back."""
     first = client.storage("ES", end="2024-01-10")
     assert client.new_observations(
         first, "storage", country="ES", end="2024-01-10"
@@ -908,7 +908,7 @@ def test_new_observations(client: GIE, fake: FakeGIE, tmp_path: Path) -> None:
 
 
 def test_update_csv_cycle(client: GIE, fake: FakeGIE, tmp_path: Path) -> None:
-    """First run writes, unchanged runs leave the file, later runs upsert."""
+    """This function checks that first run writes, unchanged runs leave the file, later runs upsert."""
     path = tmp_path / "storage.csv"
     created = client.update_csv(path, "storage", country=["ES", "FR"], end="2024-01-10")
     assert len(created) == 20
@@ -933,7 +933,7 @@ def test_update_csv_cycle(client: GIE, fake: FakeGIE, tmp_path: Path) -> None:
 def test_update_csv_status_confirmation(
     client: GIE, fake: FakeGIE, tmp_path: Path
 ) -> None:
-    """An estimate confirmed with unchanged values (E -> C) is a revision."""
+    """This function checks that an estimate confirmed with unchanged values (E -> C) is a revision."""
     path = tmp_path / "storage.csv"
     client.update_csv(path, "storage", country="ES")
     first = client.storage("ES")
@@ -953,7 +953,7 @@ def test_update_csv_status_confirmation(
 def test_update_csv_tidy_and_explicit_start(
     client: GIE, fake: FakeGIE, tmp_path: Path
 ) -> None:
-    """Tidy files are upserted per variable; an explicit start wins."""
+    """This function checks that tidy files are upserted per variable; an explicit start wins."""
     path = tmp_path / "lng.csv"
     client.update_csv(
         path,

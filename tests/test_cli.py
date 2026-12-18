@@ -1,27 +1,27 @@
-"""Tests for pygie.cli; the network is faked throughout."""
+"""This module tests pygie.cli; the network is faked throughout."""
 
-from __future__ import annotations
+from __future__ import annotations  # For postponed evaluation of annotations
 
-import sys
-from pathlib import Path
-from typing import Any, cast
+import sys  # For the command-line arguments
+from pathlib import Path  # For the temporary output paths
+from typing import Any, cast  # For type hints and casts
 
-import fire
-import pytest
-import requests
+import fire  # For driving the CLI facade
+import pytest  # For fixtures, markers and raises
+import requests  # For the session type in casts
 
 from fakes import (
-    ES_LNG,
-    FAKE_KEY,
-    FR_B,
-    FakeGIE,
-    FakeResponse,
-    FakeSession,
-    series_queries,
+    ES_LNG,  # For the Spanish LNG fixture company code
+    FAKE_KEY,  # For the fake key
+    FR_B,  # For a French fixture facility code
+    FakeGIE,  # For the fake API client
+    FakeResponse,  # For canned responses
+    FakeSession,  # For the fake session
+    series_queries,  # For the series requests made
 )
-from pygie import GIE, KEY_ENV
-from pygie import cli as cli_module
-from pygie import client as client_module
+from pygie import GIE, KEY_ENV  # For the client and the key variable
+from pygie import cli as cli_module  # For the CLI facade and entry points
+from pygie import client as client_module  # For patching the client the CLI builds
 
 
 # --------------------------------------------------------------------------- #
@@ -29,14 +29,14 @@ from pygie import client as client_module
 # --------------------------------------------------------------------------- #
 @pytest.fixture
 def cli(client: GIE, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Any:
-    """The CLI class, building the fake-backed client, run from ``tmp_path``."""
+    """This function returns the CLI class, building the fake-backed client, run from ``tmp_path``."""
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(cli_module, "GIE", lambda: client)
     return cli_module._Cli
 
 
 def test_cli_listings(cli: Any, tmp_path: Path) -> None:
-    """The listing commands print or write tables."""
+    """This function checks that the listing commands print or write tables."""
     assert "storage_unavailability" in fire.Fire(cli, command=["datasets"])
     assert "Reganosa" in fire.Fire(
         cli, command=["companies", "--dataset", "lng", "--country", "ES"]
@@ -61,7 +61,7 @@ def test_cli_listings(cli: Any, tmp_path: Path) -> None:
 
 
 def test_cli_series(cli: Any, fake: FakeGIE, tmp_path: Path) -> None:
-    """Storage and lng take ;-separated countries, EICs as text, and --tidy."""
+    """This function checks that storage and lng take ;-separated countries, EICs as text, and --tidy."""
     text = fire.Fire(
         cli, command=["storage", "--country", "ES;FR", "--start", "2024-01-12"]
     )
@@ -90,14 +90,14 @@ def test_cli_series(cli: Any, fake: FakeGIE, tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("command", ["storage", "unavailability"])
 def test_cli_empty_country_is_refused(cli: Any, fake: FakeGIE, command: str) -> None:
-    """``--country ";"`` is an error, not the EU aggregate or every country."""
+    """This function checks that ``--country ";"`` is an error, not the EU aggregate or every country."""
     with pytest.raises(ValueError, match="holds no country code"):
         fire.Fire(cli, command=[command, "--country", ";"])
     assert fake.calls == []
 
 
 def test_cli_unavailability_and_umm(cli: Any, fake: FakeGIE) -> None:
-    """The report commands pass their filters through."""
+    """This function checks that the report commands pass their filters through."""
     text = fire.Fire(
         cli,
         command=[
@@ -132,7 +132,7 @@ def test_cli_unavailability_and_umm(cli: Any, fake: FakeGIE) -> None:
 
 
 def test_cli_update_csv(cli: Any, fake: FakeGIE) -> None:
-    """update-csv creates, then updates from the look-back."""
+    """This function checks that update-csv creates, then updates from the look-back."""
     status = fire.Fire(
         cli,
         command=[
@@ -166,7 +166,7 @@ def test_cli_update_csv(cli: Any, fake: FakeGIE) -> None:
 
 
 def test_split() -> None:
-    """Multi-value CLI arguments split on semicolons."""
+    """This function checks that multi-value CLI arguments split on semicolons."""
     assert cli_module._split(None) is None
     assert cli_module._split("ES; FR;;") == ["ES", "FR"]
 
@@ -174,7 +174,7 @@ def test_split() -> None:
 def test_main_error_exit_without_key(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """With no key the CLI exits 1 with a one-line hint."""
+    """This function checks that with no key the CLI exits 1 with a one-line hint."""
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(sys, "argv", ["pygie-client", "storage", "--country", "ES"])
     with pytest.raises(SystemExit) as excinfo:
@@ -186,7 +186,7 @@ def test_main_error_exit_without_key(
 def test_main_never_prints_the_key(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """A rejected key is reported on stderr and in the log file without the key."""
+    """This function checks that a rejected key is reported on stderr and in the log file without the key."""
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv(KEY_ENV, FAKE_KEY)
     session = FakeSession(
@@ -240,7 +240,7 @@ def test_main_never_prints_the_key(
 def test_main_runs_and_logs_to_file(
     cli: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """A successful run logs its summary line to the file."""
+    """This function checks that a successful run logs its summary line to the file."""
     monkeypatch.setattr(
         sys,
         "argv",
@@ -262,7 +262,7 @@ def test_main_runs_and_logs_to_file(
 
 
 def test_cli_entry_point_runs_main(monkeypatch: pytest.MonkeyPatch) -> None:
-    """cli() runs main(), the console script's entry point."""
+    """This function checks that cli() runs main(), the console script's entry point."""
     calls: list[str] = []
     monkeypatch.setattr(cli_module, "main", lambda: calls.append("main"))
     cli_module.cli()

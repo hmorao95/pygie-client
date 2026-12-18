@@ -1,4 +1,5 @@
-"""Fakes and hand-made fixtures shared by the tests.
+"""
+This module provides fakes and hand-made fixtures shared by the tests.
 
 The tests never touch the network. A small in-memory stand-in for the GIE APIs
 (:class:`FakeGIE`) answers the client's single HTTP choke point,
@@ -11,17 +12,17 @@ live API. The EIC codes (``21X-ES-FIXTURE-1`` and so on) are made up; names
 and magnitudes are only meant to look plausible.
 """
 
-from __future__ import annotations
+from __future__ import annotations  # For postponed evaluation of annotations
 
-import json
-import math
-from typing import Any, cast
+import json  # For the canned response bodies
+import math  # For the page count
+from typing import Any, cast  # For type hints and casts
 
-import pandas as pd
-import pytest
-import requests
+import pandas as pd  # For the synthetic dates
+import pytest  # For the monkeypatch type
+import requests  # For the session type in casts
 
-from pygie import GIE
+from pygie import GIE  # For the client the fakes build
 
 # A made-up key, long enough for the redaction filter to register it.
 FAKE_KEY = "fixture0key0abcdef0123456789abcd"  # a made-up key
@@ -44,7 +45,7 @@ def facility(
     company: str,
     start: Any = "2011-01-01",
 ) -> dict[str, Any]:
-    """One facility of the ``about?show=listing`` answer (manual 2.1.1)."""
+    """This function returns one facility of the ``about?show=listing`` answer (manual 2.1.1)."""
     return {
         "name": name,
         "type": kind,
@@ -58,7 +59,7 @@ def facility(
 
 
 def listings() -> dict[str, Any]:
-    """The company listings of AGSI+ and ALSI, grouped by operator type."""
+    """This function returns the company listings of AGSI+ and ALSI, grouped by operator type."""
     france = {"code": "FR", "name": "France"}  # the listing may nest the country
     return {
         "agsi": {
@@ -156,7 +157,7 @@ NAMES = {
 def storage_record(
     code: str, day: pd.Timestamp, i: int, kind: str | None
 ) -> dict[str, Any]:
-    """One AGSI+ facility report (manual 2.3.1); numbers arrive as text."""
+    """This function returns one AGSI+ facility report (manual 2.3.1); numbers arrive as text."""
     record: dict[str, Any] = {
         "name": NAMES.get(code, code.upper()),
         "code": code,
@@ -194,7 +195,7 @@ def storage_record(
 def lng_record(
     code: str, day: pd.Timestamp, i: int, kind: str | None
 ) -> dict[str, Any]:
-    """One ALSI facility report (manual 2.4.1): inventory and DTMI are arrays."""
+    """This function returns one ALSI facility report (manual 2.4.1): inventory and DTMI are arrays."""
     record: dict[str, Any] = {
         "name": NAMES.get(code, code.upper()),
         "code": code,
@@ -220,7 +221,7 @@ def lng_record(
 
 
 def facility_kinds() -> dict[str, str]:
-    """Facility EIC to type, from the listings."""
+    """This function maps each facility EIC to its type, from the listings."""
     return {
         f["eic"]: f["type"]
         for listing in listings().values()
@@ -231,7 +232,7 @@ def facility_kinds() -> dict[str, str]:
 
 
 def unavailability_records() -> dict[str, list[dict[str, Any]]]:
-    """Unavailability reports (manual 2.3.2 and 2.4.2)."""
+    """This function returns unavailability reports (manual 2.3.2 and 2.4.2)."""
     return {
         "agsi": [
             {
@@ -281,7 +282,7 @@ def unavailability_records() -> dict[str, list[dict[str, Any]]]:
 
 
 def umm_records() -> list[dict[str, Any]]:
-    """Urgent market messages (manual 2.5.1), with offsets on the timestamps."""
+    """This function returns urgent market messages (manual 2.5.1), with offsets on the timestamps."""
     return [
         {
             "submitted": "2024-01-05T09:00:00+01:00",
@@ -339,7 +340,7 @@ def umm_records() -> list[dict[str, Any]]:
 def envelope(
     data: list[dict[str, Any]], params: dict[str, str], dataset: str
 ) -> dict[str, Any]:
-    """Page ``data`` the way the API does (``size`` capped at 300)."""
+    """This function pages ``data`` the way the API does (``size`` capped at 300)."""
     size = min(int(params.get("size", "30")), 300)
     page = int(params.get("page", "1"))
     chunk = data[(page - 1) * size : page * size]
@@ -353,10 +354,10 @@ def envelope(
 
 
 class FakeGIE:
-    """An in-memory stand-in for the AGSI+, ALSI and IIP APIs."""
+    """This class is an in-memory stand-in for the AGSI+, ALSI and IIP APIs."""
 
     def __init__(self) -> None:
-        """Set up the fake."""
+        """This method sets up the fake."""
         self.listings = listings()
         self.unavailability = unavailability_records()
         self.umm = umm_records()
@@ -367,7 +368,7 @@ class FakeGIE:
         self.kinds = facility_kinds()
 
     def request(self, platform: str, path: str = "", params: Any = ()) -> Any:
-        """Answer one request like the API would."""
+        """This method answers one request like the API would."""
         query = dict(params)
         self.calls.append((platform, path, query))
         if path == "about":
@@ -384,7 +385,7 @@ class FakeGIE:
         return envelope(self._series(platform, query), query, "storage")
 
     def _series(self, platform: str, query: dict[str, str]) -> list[dict[str, Any]]:
-        """The daily records of the entity a query selects, newest first."""
+        """This method returns the daily records of the entity a query selects, newest first."""
         code = (
             query.get("facility")
             or query.get("company")
@@ -411,15 +412,15 @@ class FakeGIE:
 
 
 def series_queries(fake: FakeGIE) -> list[dict[str, str]]:
-    """Parameters of the time-series requests (not the listing)."""
+    """This function returns the parameters of the time-series requests (not the listing)."""
     return [q for platform, path, q in fake.calls if not path and platform != "iip"]
 
 
 class FakeResponse:
-    """A minimal stand-in for :class:`requests.Response`."""
+    """This class is a minimal stand-in for :class:`requests.Response`."""
 
     def __init__(self, status: int, body: Any = None, text: str = "") -> None:
-        """Set up the fake."""
+        """This method sets up the fake."""
         self.status_code = status
         self._body = body
         self.text = text if body is None else json.dumps(body)
@@ -427,7 +428,7 @@ class FakeResponse:
         self.headers: dict[str, str] = {}
 
     def json(self) -> Any:
-        """Return the decoded body, or fail like a non-JSON answer."""
+        """This method returns the decoded body, or fails like a non-JSON answer."""
         if self._body is None:
             msg = "not JSON"
             raise ValueError(msg)
@@ -435,16 +436,16 @@ class FakeResponse:
 
 
 class FakeSession:
-    """Answers GETs from a queue of responses (or exceptions) and records the calls."""
+    """This class answers GETs from a queue of responses (or exceptions) and records the calls."""
 
     def __init__(self, *responses: FakeResponse | Exception) -> None:
-        """Set up the fake."""
+        """This method sets up the fake."""
         self.responses = list(responses)
         self.calls: list[dict[str, Any]] = []
         self.headers: dict[str, str] = {}
 
     def get(self, url: str, **kwargs: Any) -> FakeResponse:
-        """Return (or raise) the next queued response."""
+        """This method returns (or raises) the next queued response."""
         self.calls.append({"url": url, **kwargs})
         answer = self.responses.pop(0)
         if isinstance(answer, Exception):
@@ -457,7 +458,7 @@ def session_client(
     api_key: str | None = FAKE_KEY,
     **kwargs: Any,
 ) -> GIE:
-    """Build a client on a fake session (the throttle sleeps instantly)."""
+    """This function builds a client on a fake session (the throttle sleeps instantly)."""
     return GIE(
         api_key=api_key,
         requests_per_second=None,
@@ -467,14 +468,14 @@ def session_client(
 
 
 def count_turns(gie: GIE, monkeypatch: pytest.MonkeyPatch) -> list[float]:
-    """Record each wait on the client's throttle, without sleeping."""
+    """This function records each wait on the client's throttle, without sleeping."""
     turns: list[float] = []
     monkeypatch.setattr(gie._throttle, "wait", lambda: turns.append(1.0))
     return turns
 
 
 def limited(retry_after: str | None = None) -> FakeResponse:
-    """A 429 'too many requests' answer, with a Retry-After if given."""
+    """This function returns a 429 'too many requests' answer, with a Retry-After if given."""
     resp = FakeResponse(429, {"message": "Too Many Requests"})
     if retry_after is not None:
         resp.headers["Retry-After"] = retry_after

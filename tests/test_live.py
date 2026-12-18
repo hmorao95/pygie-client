@@ -1,12 +1,12 @@
-"""Live smoke test against the real GIE APIs (run with -m live)."""
+"""This module holds a live smoke test against the real GIE APIs (run with -m live)."""
 
-from __future__ import annotations
+from __future__ import annotations  # For postponed evaluation of annotations
 
-import os
+import os  # For the API key in the environment
 
-import pytest
+import pytest  # For the live marker
 
-from pygie import GIE
+from pygie import GIE  # For the live client
 
 
 # --------------------------------------------------------------------------- #
@@ -18,7 +18,7 @@ from pygie import GIE
     reason="needs GIE_API_KEY",
 )
 def test_live_spain_storage_and_lng() -> None:
-    """Live: Spain's storage and LNG for one month, and the LNG listing."""
+    """This function checks, live, Spain's storage and LNG for one month, and the LNG listing."""
     gie = GIE()
     terminals = gie.facilities("lng", "ES")
     assert len(terminals) >= 5

@@ -1,25 +1,25 @@
-"""Tests for python -m pygie."""
+"""This module tests python -m pygie."""
 
-from __future__ import annotations
+from __future__ import annotations  # For postponed evaluation of annotations
 
-import os
-import subprocess  # ruff: ignore[suspicious-subprocess-import] - runs python -m pygie --help
-import sys
-from pathlib import Path
+import os  # For the child process environment
+import subprocess  # For the --help child run  # ruff: ignore[suspicious-subprocess-import] - runs python -m pygie --help
+import sys  # For the interpreter path
+from pathlib import Path  # For the repository root
 
-from pygie import __main__ as entry
-from pygie import cli
+from pygie import __main__ as entry  # For the ``python -m`` entry module
+from pygie import cli  # For the CLI module
 
 ROOT = Path(__file__).parents[1]
 
 
 def test_main_module_runs_cli() -> None:
-    """Check that python -m pygie runs the console-script entry point."""
+    """This function checks that python -m pygie runs the console-script entry point."""
     assert vars(entry)["cli"] is cli.cli
 
 
 def test_python_dash_m_help() -> None:
-    """Check that python -m pygie --help shows the help and exits 0."""
+    """This function checks that python -m pygie --help shows the help and exits 0."""
     result = subprocess.run(
         [sys.executable, "-m", "pygie", "--help"],
         capture_output=True,

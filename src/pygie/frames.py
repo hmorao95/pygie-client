@@ -1,27 +1,27 @@
 """
-Build the frames the client returns from GIE's answers.
+This module builds the frames the client returns from GIE's answers.
 
 Series and report frames, the tidy shape, unavailability and UMM frames and
 the company listing. No HTTP requests.
 """
 
-from __future__ import annotations
+from __future__ import annotations  # For postponed evaluation of annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any  # For type hints
 
-import pandas as pd  # The tabular data type returned throughout.
+import pandas as pd  # For building the DataFrames
 
 # Shared plumbing of the wrappers (logging, retries, frames, CLI).
-from wrapkit.frames import snake, tidy_frame
+from wrapkit.frames import snake, tidy_frame  # For snake-case names and the tidy shape
 
-from pygie.datasets import DATASETS
+from pygie.datasets import DATASETS  # For the UMM dataset spec
 
 if TYPE_CHECKING:
     # Imported only for type checking; these names are used purely in annotations.
-    from collections.abc import Iterable, Mapping, Sequence
+    from collections.abc import Iterable, Mapping, Sequence  # For argument types
 
-    from pygie.datasets import Dataset
-    from pygie.queries import _Target
+    from pygie.datasets import Dataset  # For the dataset spec type
+    from pygie.queries import _Target  # For the query target type
 
 
 # The columns identifying the entity a time-series row describes.
@@ -41,7 +41,7 @@ _DROPPED = frozenset({"code", "url", "children", "gas_day_start", "type"})
 # --------------------------------------------------------------------------- #
 def _text(value: object) -> str | None:
     """
-    Render one cell of a nested list or entity as text.
+    This function renders one cell of a nested list or entity as text.
 
     Args:
         value (object): A string, number, mapping or ``None``.
@@ -62,7 +62,7 @@ def _text(value: object) -> str | None:
 
 def _join(values: Sequence[object]) -> str | None:
     """
-    Join a list field (such as ``info``) into one ``; ``-separated cell.
+    This function joins a list field (such as ``info``) into one ``; ``-separated cell.
 
     Args:
         values (Sequence[object]): The list.
@@ -76,7 +76,7 @@ def _join(values: Sequence[object]) -> str | None:
 
 def _code(value: object) -> str | None:
     """
-    Return the identifying code of an entity cell.
+    This function returns the identifying code of an entity cell.
 
     The API gives an entity either as a plain code or as ``{"code": ...,
     "name": ...}`` / ``{"eic": ..., "name": ...}``.
@@ -95,7 +95,7 @@ def _code(value: object) -> str | None:
 
 def _flatten(row: Mapping[str, Any], *, entities: bool = False) -> dict[str, Any]:
     """
-    Flatten one API record into snake_case columns.
+    This function flattens one API record into snake_case columns.
 
     Nested mappings become ``<field>_<subfield>`` columns (``inventory`` gives
     ``inventory_lng`` and ``inventory_gwh``); lists are joined with ``; ``.
@@ -129,7 +129,7 @@ def _flatten(row: Mapping[str, Any], *, entities: bool = False) -> dict[str, Any
 
 def _numbers(frame: pd.DataFrame, columns: Iterable[str]) -> None:
     """
-    Parse text numbers in place; ``"-"`` and other non-numbers become NaN.
+    This function parses text numbers in place; ``"-"`` and other non-numbers become NaN.
 
     Args:
         frame (pd.DataFrame): The frame, changed in place.
@@ -142,7 +142,7 @@ def _numbers(frame: pd.DataFrame, columns: Iterable[str]) -> None:
 
 def _datetimes(frame: pd.DataFrame, columns: Iterable[str]) -> None:
     """
-    Parse ISO date-time text in place; unreadable values become ``NaT``.
+    This function parses ISO date-time text in place; unreadable values become ``NaT``.
 
     The result is timezone-naive: a timestamp with a UTC offset is converted
     to UTC, a plain one (as AGSI+ and ALSI send) is kept as written.
@@ -161,7 +161,7 @@ def _datetimes(frame: pd.DataFrame, columns: Iterable[str]) -> None:
 
 def _strings(frame: pd.DataFrame, columns: Iterable[str]) -> None:
     """
-    Cast columns to the ``string`` dtype in place.
+    This function casts columns to the ``string`` dtype in place.
 
     Args:
         frame (pd.DataFrame): The frame, changed in place.
@@ -174,7 +174,7 @@ def _strings(frame: pd.DataFrame, columns: Iterable[str]) -> None:
 
 def _series_frame(records: Sequence[Mapping[str, Any]], spec: Dataset) -> pd.DataFrame:
     """
-    Build the wide frame of a daily time series.
+    This function builds the wide frame of a daily time series.
 
     Columns: ``date`` (the gas day start), the entity (``region``,
     ``country``, ``company``, ``facility``), ``name``, ``facility_type``,
@@ -209,7 +209,7 @@ def _report_records(
     last: pd.Timestamp | None,
 ) -> list[dict[str, Any]]:
     """
-    Flatten the records of one entity, tag them and keep the asked-for days.
+    This function flattens the records of one entity, tags them and keeps the asked-for days.
 
     The days are also filtered here, as a safety net should the API ever
     ignore ``from`` or ``to``.
@@ -246,7 +246,7 @@ def _report_records(
 
 def _to_tidy(frame: pd.DataFrame, spec: Dataset) -> pd.DataFrame:
     """
-    Melt a wide time series to the tidy long shape.
+    This function melts a wide time series to the tidy long shape.
 
     One row per gas day, entity and measure: ``date``, ``region``,
     ``country``, ``company``, ``facility``, ``name``, ``variable`` (the
@@ -275,7 +275,7 @@ def _unavailability_frame(
     records: Sequence[Mapping[str, Any]], spec: Dataset
 ) -> pd.DataFrame:
     """
-    Build the frame of unavailability reports.
+    This function builds the frame of unavailability reports.
 
     Args:
         records (Sequence[Mapping[str, Any]]): The ``data`` records.
@@ -353,7 +353,7 @@ _UMM_LEAD = (
 
 def _flatten_umm(row: Mapping[str, Any]) -> dict[str, Any]:
     """
-    Flatten one urgent market message.
+    This function flattens one urgent market message.
 
     The ``message`` block is merged without a prefix (``message_id``,
     ``message_type``, ``report_type``, ``unavailability_type``); other nested
@@ -385,7 +385,7 @@ def _flatten_umm(row: Mapping[str, Any]) -> dict[str, Any]:
 
 def _umm_frame(records: Sequence[Mapping[str, Any]]) -> pd.DataFrame:
     """
-    Build the frame of urgent market messages.
+    This function builds the frame of urgent market messages.
 
     Args:
         records (Sequence[Mapping[str, Any]]): The ``data`` records.
@@ -408,7 +408,7 @@ def _umm_frame(records: Sequence[Mapping[str, Any]]) -> pd.DataFrame:
 # --------------------------------------------------------------------------- #
 def _listing_companies(payload: object) -> list[dict[str, Any]]:
     """
-    Extract the company records of an ``/api/about?show=listing`` answer.
+    This function extracts the company records of an ``/api/about?show=listing`` answer.
 
     The listing groups companies by operator type (``{"SSO": [...]}`` on
     AGSI+, ``{"LSO": [...]}`` on ALSI); a bare list is accepted too.

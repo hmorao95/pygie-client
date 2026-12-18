@@ -1,5 +1,5 @@
 """
-Public package interface for :mod:`pygie`.
+This module is the public package interface for :mod:`pygie`.
 
 This package wraps the APIs of GIE's transparency platforms: AGSI+ (daily gas
 storage inventories), ALSI (daily LNG terminal inventories and send-out), their
@@ -20,12 +20,12 @@ Exports:
     main: Entry point for the ``python-fire`` command-line interface.
 """
 
-from __future__ import annotations
+from __future__ import annotations  # For postponed evaluation of annotations
 
-from pygie.cli import main
-from pygie.client import GIE, KEY_ENV, RATE_LIMIT
-from pygie.datasets import BASE_URLS, DATASETS, Dataset
-from pygie.exceptions import RateLimitError
+from pygie.cli import main  # For re-exporting the CLI entry point
+from pygie.client import GIE, KEY_ENV, RATE_LIMIT  # For the public client and constants
+from pygie.datasets import BASE_URLS, DATASETS, Dataset  # For the public dataset names
+from pygie.exceptions import RateLimitError  # For re-exporting the rate-limit error
 
 __version__ = "0.3.0"
 

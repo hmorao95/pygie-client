@@ -1,5 +1,5 @@
 """
-Client and helpers for GIE's transparency platforms: AGSI+, ALSI and IIP.
+This module provides the client and helpers for GIE's transparency platforms: AGSI+, ALSI and IIP.
 
 Gas Infrastructure Europe (GIE) runs three REST APIs that share one design
 (API manual v013, March 2025):
@@ -55,63 +55,63 @@ Example:
     >>> gie.update_csv("storage_es.csv", "storage", country="ES", level="facility")
 """
 
-from __future__ import annotations
+from __future__ import annotations  # For postponed evaluation of annotations
 
-import dataclasses  # Gives the 429 retries a budget of their own.
-from pathlib import Path  # Cross-platform paths for the outputs.
-from typing import TYPE_CHECKING, Any, Literal, overload, override
+import dataclasses  # For giving the 429 retries their own budget
+from pathlib import Path  # For the output file paths
+from typing import TYPE_CHECKING, Any, Literal, overload, override  # For type hints
 
-import pandas as pd  # The tabular data type returned throughout.
+import pandas as pd  # For the DataFrames the client returns
 
 # Shared plumbing of the wrappers (the client base, logging, frames, CLI).
-from wrapkit.client import BaseClient
-from wrapkit.frames import as_polars as _to_polars
-from wrapkit.http import AnswerRetry, RateLimit, RetryPolicy
-from wrapkit.incremental import read_existing, select_new, upsert
-from wrapkit.io import write_frame
-from wrapkit.log import package_logger
+from wrapkit.client import BaseClient  # For the shared client base
+from wrapkit.frames import as_polars as _to_polars  # For the polars conversion
+from wrapkit.http import AnswerRetry, RateLimit, RetryPolicy  # For limit and retries
+from wrapkit.incremental import read_existing, select_new, upsert  # For the CSV updates
+from wrapkit.io import write_frame  # For the CSV/Excel/Parquet/JSON writers
+from wrapkit.log import package_logger  # For the package logger
 
 from pygie.datasets import (
-    _DATASET_LIST,
-    BASE_URLS,
-    DATASETS,
-    _known,
-    _platform,
-    _series_spec,
+    _DATASET_LIST,  # For the dataset listing
+    BASE_URLS,  # For the API base URLs
+    DATASETS,  # For the dataset specs
+    _known,  # For checking a dataset name
+    _platform,  # For checking a platform name
+    _series_spec,  # For the series spec of a dataset
 )
 from pygie.frames import (
-    _ENTITY,
-    _code,
-    _datetimes,
-    _listing_companies,
-    _report_records,
-    _series_frame,
-    _strings,
-    _to_tidy,
-    _umm_frame,
-    _unavailability_frame,
+    _ENTITY,  # For the entity column
+    _code,  # For normalising codes
+    _datetimes,  # For parsing datetime columns
+    _listing_companies,  # For the companies of a listing
+    _report_records,  # For the records of a report
+    _series_frame,  # For the default series frame
+    _strings,  # For text columns
+    _to_tidy,  # For the tidy shape
+    _umm_frame,  # For the UMM frame
+    _unavailability_frame,  # For the unavailability frame
 )
 from pygie.queries import (
-    _choice,
-    _countries,
-    _country_filter,
-    _date_params,
-    _day_bounds,
-    _Target,
+    _choice,  # For checking a choice
+    _countries,  # For the country codes
+    _country_filter,  # For the country filter
+    _date_params,  # For the date parameters
+    _day_bounds,  # For the day bounds
+    _Target,  # For the query targets
 )
 
 if TYPE_CHECKING:
     # Imported only for type checking; these names are used purely in annotations.
-    import datetime as dt
-    from collections.abc import Iterable, Mapping, Sequence
+    import datetime as dt  # For date types
+    from collections.abc import Iterable, Mapping, Sequence  # For argument types
 
-    import polars as pl
-    import requests
-    from wrapkit.http import RetryEvent
-    from wrapkit.io import FrameFormat
+    import polars as pl  # For the polars return type
+    import requests  # For the response type
+    from wrapkit.http import RetryEvent  # For the retry event type
+    from wrapkit.io import FrameFormat  # For the output format type
 
     from pygie.datasets import (
-        Dataset,
+        Dataset,  # For the dataset spec type
     )
 
 # Package name.
@@ -179,7 +179,7 @@ _KEY_NAMES = ("key", "x-key", "apikey", "api_key")
 # --------------------------------------------------------------------------- #
 def _as_int(value: object) -> int:
     """
-    Read a page count that may arrive as a number, as text or not at all.
+    This function reads a page count that may arrive as a number, as text or not at all.
 
     Args:
         value (object): The ``last_page`` field.
@@ -195,7 +195,7 @@ def _as_int(value: object) -> int:
 
 def _block_wait(resp: requests.Response) -> float | None:
     """
-    Return how long to wait before retrying a 429, or ``None`` not to retry.
+    This function returns how long to wait before retrying a 429, or ``None`` not to retry.
 
     GIE refuses an IP address for 60 s after a breach of its limit, so a 429
     without ``Retry-After`` waits that long; a numeric ``Retry-After`` is
@@ -220,7 +220,7 @@ def _block_wait(resp: requests.Response) -> float | None:
 
 def _error_text(resp: requests.Response) -> str:
     """
-    Extract a short message from a failed HTTP answer.
+    This function extracts a short message from a failed HTTP answer.
 
     Args:
         resp (requests.Response): The failed answer.
@@ -239,7 +239,7 @@ def _error_text(resp: requests.Response) -> str:
 
 def _http_error(resp: requests.Response, label: str) -> str:
     """
-    Return the message of the error raised for an HTTP error answer.
+    This function returns the message of the error raised for an HTTP error answer.
 
     The answer may echo the key: mask the message (``GIE._mask``) before
     raising it.
@@ -256,7 +256,7 @@ def _http_error(resp: requests.Response, label: str) -> str:
 
 def _payload_error(payload: Mapping[str, Any]) -> str:
     """
-    Describe the error of an API answer.
+    This function describes the error of an API answer.
 
     GIE reports a bad key with HTTP 200 and ``{"error": "access denied",
     "message": "Invalid or missing API key"}``.
@@ -279,7 +279,7 @@ def _payload_error(payload: Mapping[str, Any]) -> str:
 # --------------------------------------------------------------------------- #
 class GIE(BaseClient):
     """
-    Client for GIE's AGSI+ (gas storage), ALSI (LNG) and IIP (UMM) APIs.
+    This class is a client for GIE's AGSI+ (gas storage), ALSI (LNG) and IIP (UMM) APIs.
 
     One instance lists the companies and facilities of each platform and pulls
     time series, unavailability reports and urgent market messages into
@@ -346,7 +346,7 @@ class GIE(BaseClient):
         session: requests.Session | None = None,
     ) -> None:
         """
-        Initialise the client; performs no network access.
+        This method initialises the client; performs no network access.
 
         Args:
             api_key (str | None): API key; ``GIE_API_KEY`` (then
@@ -374,7 +374,7 @@ class GIE(BaseClient):
     # ------------------------------------------------------------------ #
     def _key(self) -> str:
         """
-        Return the API key, or explain how to set one.
+        This method returns the API key, or explains how to set one.
 
         Returns:
             str: The key.
@@ -393,7 +393,7 @@ class GIE(BaseClient):
     @override
     def _retry_policy(self) -> RetryPolicy:
         """
-        Give the retries of a 429 a budget of ``max_retries`` of their own.
+        This method gives the retries of a 429 a budget of ``max_retries`` of their own.
 
         A 429 is retried up to ``max_retries`` times per request whatever the
         5xx answers and dropped connections before it used up, and each of
@@ -413,7 +413,7 @@ class GIE(BaseClient):
         self, resp: requests.Response, attempt: int
     ) -> AnswerRetry | None:
         """
-        Wait out GIE's block after a 429, then send the request afresh.
+        This method waits out GIE's block after a 429, then sends the request afresh.
 
         Args:
             resp (requests.Response): The answer.
@@ -432,7 +432,7 @@ class GIE(BaseClient):
     @override
     def _on_retry(self, event: RetryEvent) -> None:
         """
-        Log a retry at WARNING; a 429 gets a line of its own.
+        This method logs a retry at WARNING; a 429 gets a line of its own.
 
         Args:
             event (RetryEvent): The retry.
@@ -451,7 +451,7 @@ class GIE(BaseClient):
     @override
     def _transport_error(self, exc: BaseException, label: str) -> BaseException:
         """
-        Turn a failed request into a short, key-free ``RuntimeError``.
+        This method turns a failed request into a short, key-free ``RuntimeError``.
 
         Args:
             exc (BaseException): The error ``requests`` raised, once the
@@ -467,7 +467,7 @@ class GIE(BaseClient):
     @override
     def _check(self, resp: requests.Response, label: str) -> None:
         """
-        Turn an HTTP error answer into a short, key-free ``RuntimeError``.
+        This method turns an HTTP error answer into a short, key-free ``RuntimeError``.
 
         A 429 reaches it only once its retries are used up, or with a
         ``Retry-After`` too long to wait out.
@@ -485,7 +485,7 @@ class GIE(BaseClient):
     @override
     def _decode_json(self, resp: requests.Response, label: str) -> Any:
         """
-        Decode a JSON answer.
+        This method decodes a JSON answer.
 
         Args:
             resp (requests.Response): The answer.
@@ -510,7 +510,7 @@ class GIE(BaseClient):
         self, platform: str, path: str = "", params: Sequence[tuple[str, str]] = ()
     ) -> Any:  # ruff: ignore[any-type] - decoded JSON of any shape
         """
-        Perform one GET against a platform's API and return the decoded JSON.
+        This method performs one GET against a platform's API and returns the decoded JSON.
 
         Calls the API through :meth:`~wrapkit.client.BaseClient._send` with
         the key in the ``x-key`` header (retrying 5xx answers and dropped
@@ -545,7 +545,7 @@ class GIE(BaseClient):
         self, platform: str, path: str, params: Sequence[tuple[str, str]]
     ) -> list[dict[str, Any]]:
         """
-        Fetch every page of a query and return the ``data`` records.
+        This method fetches every page of a query and returns the ``data`` records.
 
         Args:
             platform (str): ``agsi``, ``alsi`` or ``iip``.
@@ -591,7 +591,7 @@ class GIE(BaseClient):
     @staticmethod
     def datasets() -> pd.DataFrame:
         """
-        List the datasets this package knows by name.
+        This method lists the datasets this package knows by name.
 
         Returns:
             pd.DataFrame: Columns ``[key, platform, endpoint, title, units]``.
@@ -610,7 +610,7 @@ class GIE(BaseClient):
 
     def _listing(self, platform: str) -> list[dict[str, Any]]:
         """
-        Return a platform's company listing, fetched once per client.
+        This method returns a platform's company listing, fetched once per client.
 
         Args:
             platform (str): ``agsi`` or ``alsi``.
@@ -627,7 +627,7 @@ class GIE(BaseClient):
         self, dataset: str = "storage", country: str | Iterable[str] | None = None
     ) -> pd.DataFrame:
         """
-        List the storage (SSO) or LNG (LSO) operators reporting to GIE.
+        This method lists the storage (SSO) or LNG (LSO) operators reporting to GIE.
 
         Args:
             dataset (str): ``storage`` (AGSI+) or ``lng`` (ALSI).
@@ -666,7 +666,7 @@ class GIE(BaseClient):
         company: str | None = None,
     ) -> pd.DataFrame:
         """
-        List the storage facilities (AGSI+) or LNG terminals (ALSI).
+        This method lists the storage facilities (AGSI+) or LNG terminals (ALSI).
 
         On AGSI+ a "facility" can also be a storage group (a virtual storage
         made of several facilities). Facilities that changed operator or were
@@ -736,7 +736,7 @@ class GIE(BaseClient):
         level: str | None,
     ) -> list[_Target]:
         """
-        Work out which entities a time-series call asks for.
+        This method works out which entities a time-series call asks for.
 
         Args:
             platform (str): ``agsi`` or ``alsi``.
@@ -778,7 +778,7 @@ class GIE(BaseClient):
         facility: str | None,
     ) -> list[_Target]:
         """
-        Complete a company or facility with its country (and company).
+        This method completes a company or facility with its country (and company).
 
         GIE identifies a company by country and EIC, and a facility by
         country, company and EIC; whatever the caller left out is looked up in
@@ -832,7 +832,7 @@ class GIE(BaseClient):
         facility: str | None,
     ) -> list[_Target]:
         """
-        Expand to every country, company or facility of the listing.
+        This method expands to every country, company or facility of the listing.
 
         Args:
             platform (str): ``agsi`` or ``alsi``.
@@ -893,7 +893,7 @@ class GIE(BaseClient):
         as_polars: bool,
     ) -> pd.DataFrame | pl.DataFrame:
         """
-        Fetch the daily time series of one or several entities.
+        This method fetches the daily time series of one or several entities.
 
         Args:
             key (str): ``storage`` or ``lng``.
@@ -971,7 +971,7 @@ class GIE(BaseClient):
         as_polars: bool = False,
     ) -> pd.DataFrame | pl.DataFrame:
         """
-        Daily gas storage inventories from AGSI+ (end of each gas day).
+        This method fetches daily gas storage inventories from AGSI+ (end of each gas day).
 
         Gas in storage and working gas volume (TWh), injection and withdrawal
         (GWh/d), the technical capacities, the fill level (``full``, % of
@@ -1067,7 +1067,7 @@ class GIE(BaseClient):
         as_polars: bool = False,
     ) -> pd.DataFrame | pl.DataFrame:
         """
-        Daily LNG terminal inventories and send-out from ALSI.
+        This method fetches daily LNG terminal inventories and send-out from ALSI.
 
         LNG in the tanks at the end of the gas day (``inventory_lng`` in
         1000 m3 of LNG, ``inventory_gwh`` in GWh), send-out (GWh/d), the
@@ -1155,7 +1155,7 @@ class GIE(BaseClient):
         as_polars: bool = False,
     ) -> pd.DataFrame | pl.DataFrame:
         """
-        Planned and unplanned unavailability reports of storage or LNG.
+        This method fetches planned and unplanned unavailability reports of storage or LNG.
 
         Each report gives the affected facility, its start and end, whether it
         is planned and whether the end is estimated or confirmed, and the
@@ -1264,7 +1264,7 @@ class GIE(BaseClient):
         as_polars: bool = False,
     ) -> pd.DataFrame | pl.DataFrame:
         """
-        Urgent market messages from GIE's Inside Information Platform (IIP).
+        This method fetches urgent market messages from GIE's Inside Information Platform (IIP).
 
         UMMs disclose inside information under REMIT: unavailability of
         storage, LNG, transmission, production and other gas assets (planned
@@ -1322,7 +1322,7 @@ class GIE(BaseClient):
     # ------------------------------------------------------------------ #
     def get_data(self, dataset: str, **kwargs: Any) -> pd.DataFrame:
         """
-        Fetch any dataset of :data:`DATASETS` by key, as pandas.
+        This method fetches any dataset of :data:`DATASETS` by key, as pandas.
 
         A dispatcher behind the writers and the incremental helpers:
         ``storage`` and ``lng`` call :meth:`storage` and :meth:`lng`,
@@ -1358,7 +1358,7 @@ class GIE(BaseClient):
         kwargs: Mapping[str, Any],
     ) -> Path:
         """
-        Fetch with :meth:`get_data` and write the result.
+        This method fetches with :meth:`get_data` and writes the result.
 
         Args:
             path (str | Path): Destination.
@@ -1376,7 +1376,7 @@ class GIE(BaseClient):
 
     def to_csv(self, path: str | Path, dataset: str, **kwargs: Any) -> Path:
         """
-        Fetch with :meth:`get_data` and write a CSV.
+        This method fetches with :meth:`get_data` and writes a CSV.
 
         Args:
             path (str | Path): Destination ``.csv`` path.
@@ -1390,7 +1390,7 @@ class GIE(BaseClient):
 
     def to_excel(self, path: str | Path, dataset: str, **kwargs: Any) -> Path:
         """
-        Fetch with :meth:`get_data` and write an Excel workbook (sheet ``data``).
+        This method fetches with :meth:`get_data` and writes an Excel workbook (sheet ``data``).
 
         Args:
             path (str | Path): Destination ``.xlsx`` path.
@@ -1404,7 +1404,7 @@ class GIE(BaseClient):
 
     def to_parquet(self, path: str | Path, dataset: str, **kwargs: Any) -> Path:
         """
-        Fetch with :meth:`get_data` and write a Parquet file.
+        This method fetches with :meth:`get_data` and writes a Parquet file.
 
         Args:
             path (str | Path): Destination ``.parquet`` path.
@@ -1418,7 +1418,7 @@ class GIE(BaseClient):
 
     def to_json(self, path: str | Path, dataset: str, **kwargs: Any) -> Path:
         """
-        Fetch with :meth:`get_data` and write JSON records (ISO dates).
+        This method fetches with :meth:`get_data` and writes JSON records (ISO dates).
 
         Args:
             path (str | Path): Destination ``.json`` path.
@@ -1436,7 +1436,7 @@ class GIE(BaseClient):
     @staticmethod
     def _key_value(spec: Dataset, *, tidy: bool) -> tuple[list[str], list[str]]:
         """
-        Return the identifying and the compared columns of an extract.
+        This method returns the identifying and the compared columns of an extract.
 
         The wide shape also compares ``status``, so an estimate that GIE
         confirms (``E`` to ``C``) with unchanged values counts as a revision.
@@ -1462,7 +1462,7 @@ class GIE(BaseClient):
         **kwargs: Any,
     ) -> pd.DataFrame:
         """
-        Fetch only the rows missing from an already-extracted time series.
+        This method fetches only the rows missing from an already-extracted time series.
 
         The file-free building block behind :meth:`update_csv`: it fetches with
         :meth:`get_data` and returns the rows whose key (gas day and entity,
@@ -1501,7 +1501,7 @@ class GIE(BaseClient):
         **kwargs: Any,
     ) -> pd.DataFrame:
         """
-        Incrementally update a long CSV of storage or LNG series.
+        This method incrementally updates a long CSV of storage or LNG series.
 
         On the first run the full extract is written. Later runs re-fetch only
         from ``lookback_days`` before the last stored gas day (operators turn
@@ -1555,7 +1555,7 @@ class GIE(BaseClient):
 
 def _platform_name(platform: str) -> str:
     """
-    Return the dataset spelling of a platform key.
+    This function returns the dataset spelling of a platform key.
 
     Args:
         platform (str): ``agsi`` or ``alsi``.
@@ -1568,7 +1568,7 @@ def _platform_name(platform: str) -> str:
 
 def _where(country: str | None, company: str | None) -> str:
     """
-    Describe the restriction of a failed listing lookup.
+    This function describes the restriction of a failed listing lookup.
 
     Args:
         country (str | None): Country code(s).
@@ -1587,7 +1587,7 @@ def _where(country: str | None, company: str | None) -> str:
 
 def _numeric(values: Sequence[str]) -> list[str]:
     """
-    Return the value columns to parse as numbers when reading a stored CSV.
+    This function returns the value columns to parse as numbers when reading a stored CSV.
 
     Args:
         values (Sequence[str]): The compared value columns.

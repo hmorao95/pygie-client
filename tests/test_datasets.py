@@ -1,18 +1,18 @@
-"""Tests for pygie.datasets: the dataset registry."""
+"""This module tests pygie.datasets: the dataset registry."""
 
-from __future__ import annotations
+from __future__ import annotations  # For postponed evaluation of annotations
 
-import pytest
+import pytest  # For raises
 
-from pygie import DATASETS, GIE, datasets
-from pygie import client as client_module
+from pygie import DATASETS, GIE, datasets  # For the dataset specs and their helpers
+from pygie import client as client_module  # For the platform name helper
 
 
 # --------------------------------------------------------------------------- #
 # Registry and parameters
 # --------------------------------------------------------------------------- #
 def test_datasets_and_dataset_properties() -> None:
-    """The registry lists every dataset with its endpoint and units."""
+    """This function checks that the registry lists every dataset with its endpoint and units."""
     table = GIE.datasets()
     assert list(table["key"]) == list(DATASETS)
     assert list(table.columns) == ["key", "platform", "endpoint", "title", "units"]
@@ -28,7 +28,7 @@ def test_datasets_and_dataset_properties() -> None:
 
 
 def test_known_series_and_platform() -> None:
-    """Dataset and platform spellings resolve, others fail clearly."""
+    """This function checks that dataset and platform spellings resolve, others fail clearly."""
     assert datasets._known(" Storage ").key == "storage"
     with pytest.raises(ValueError, match="Unknown dataset 'gas'"):
         datasets._known("gas")

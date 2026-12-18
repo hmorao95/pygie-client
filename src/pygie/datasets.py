@@ -1,13 +1,13 @@
 """
-The registry of GIE datasets: what each one is and where it is served.
+This module holds the registry of GIE datasets: what each one is and where it is served.
 
 :class:`Dataset` describes one dataset (its platform, endpoint, levels and
 units); :data:`DATASETS` lists them by name. No HTTP requests.
 """
 
-from __future__ import annotations
+from __future__ import annotations  # For postponed evaluation of annotations
 
-from dataclasses import dataclass  # Immutable value types.
+from dataclasses import dataclass  # For the immutable Dataset record
 
 #: Root of each platform's API.
 BASE_URLS: dict[str, str] = {
@@ -23,7 +23,7 @@ BASE_URLS: dict[str, str] = {
 @dataclass(frozen=True)
 class Dataset:
     """
-    Describe one GIE dataset known by a short key.
+    This class describes one GIE dataset known by a short key.
 
     Attributes:
         key (str): Short name used throughout the package (``storage``).
@@ -44,7 +44,7 @@ class Dataset:
     @property
     def url(self) -> str:
         """
-        The endpoint's full URL.
+        This method returns the endpoint's full URL.
 
         Returns:
             str: Platform root plus path.
@@ -55,7 +55,7 @@ class Dataset:
     @property
     def units(self) -> dict[str, str]:
         """
-        The unit of each measure column.
+        This method returns the unit of each measure column.
 
         Returns:
             dict[str, str]: Column name to unit.
@@ -65,7 +65,7 @@ class Dataset:
     @property
     def is_series(self) -> bool:
         """
-        Whether the dataset is a daily time series (tidy, incremental).
+        This method tells whether the dataset is a daily time series (tidy, incremental).
 
         Returns:
             bool: ``True`` for ``storage`` and ``lng``.
@@ -160,7 +160,7 @@ _PLATFORM_ALIASES = {
 
 def _known(dataset: str) -> Dataset:
     """
-    Return the :class:`Dataset` for a short key.
+    This function returns the :class:`Dataset` for a short key.
 
     Args:
         dataset (str): A key of :data:`DATASETS`.
@@ -180,7 +180,7 @@ def _known(dataset: str) -> Dataset:
 
 def _series_spec(dataset: str) -> Dataset:
     """
-    Return the :class:`Dataset` of a daily time series (``storage`` or ``lng``).
+    This function returns the :class:`Dataset` of a daily time series (``storage`` or ``lng``).
 
     Args:
         dataset (str): ``storage`` or ``lng``.
@@ -203,7 +203,7 @@ def _series_spec(dataset: str) -> Dataset:
 
 def _platform(dataset: str) -> str:
     """
-    Turn ``storage``/``lng`` (or ``agsi``/``alsi``) into the platform key.
+    This function turns ``storage``/``lng`` (or ``agsi``/``alsi``) into the platform key.
 
     Args:
         dataset (str): The spelling.

@@ -1,15 +1,15 @@
-"""Tests for pygie.frames."""
+"""This module tests pygie.frames."""
 
-from __future__ import annotations
+from __future__ import annotations  # For postponed evaluation of annotations
 
-import pytest
+import pytest  # For raises
 
-from fakes import umm_records
-from pygie import frames
+from fakes import umm_records  # For the UMM records
+from pygie import frames  # For the frame helpers
 
 
 def test_flatten_records() -> None:
-    """Nested blocks become prefixed columns; entities become code and name."""
+    """This function checks that nested blocks become prefixed columns; entities become code and name."""
     flat = frames._flatten(
         {
             "gasDayStart": "2024-01-01",
@@ -36,7 +36,7 @@ def test_flatten_records() -> None:
 
 
 def test_listing_shapes() -> None:
-    """The listing is grouped by operator type, or a bare list."""
+    """This function checks that the listing is grouped by operator type, or a bare list."""
     assert frames._listing_companies({"SSO": [{"a": 1}, "junk"], "error": None}) == [
         {"a": 1}
     ]

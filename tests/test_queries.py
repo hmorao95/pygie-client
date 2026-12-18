@@ -1,15 +1,15 @@
-"""Tests for pygie.queries: argument checks and query parameters."""
+"""This module tests pygie.queries: argument checks and query parameters."""
 
-from __future__ import annotations
+from __future__ import annotations  # For postponed evaluation of annotations
 
-from typing import Any
+from typing import Any  # For type hints
 
-import pandas as pd
-import pytest
+import pandas as pd  # For the expected timestamps
+import pytest  # For parametrising and raises
 
-from fakes import ES, ES_GROUP
-from pygie import client as client_module
-from pygie import frames, queries
+from fakes import ES, ES_GROUP  # For fixture company and facility codes
+from pygie import client as client_module  # For the client's small helpers
+from pygie import frames, queries  # For the frame and query helpers
 
 
 @pytest.mark.parametrize(
@@ -24,14 +24,14 @@ from pygie import frames, queries
     ],
 )
 def test_day_bounds(start: Any, end: Any, first: str | None, last: str | None) -> None:
-    """Bounds are inclusive periods turned into first and last gas days."""
+    """This function checks that bounds are inclusive periods turned into first and last gas days."""
     lo, hi = queries._day_bounds(start, end)
     assert (lo and f"{lo:%Y-%m-%d}") == first
     assert (hi and f"{hi:%Y-%m-%d}") == last
 
 
 def test_day_bounds_reject_reversed_and_bad() -> None:
-    """A reversed range or an unreadable bound is an error."""
+    """This function checks that a reversed range or an unreadable bound is an error."""
     with pytest.raises(ValueError, match="is after end"):
         queries._day_bounds("2024-02", "2024-01")
     with pytest.raises(ValueError, match="Cannot parse"):
@@ -39,7 +39,7 @@ def test_day_bounds_reject_reversed_and_bad() -> None:
 
 
 def test_small_helpers() -> None:
-    """List, country, choice, page-count and text helpers."""
+    """This function checks the list, country, choice, page-count and text helpers."""
     assert queries._as_list(None) == []
     assert queries._as_list("ES") == ["ES"]
     assert queries._as_list([" es", "", 3]) == ["es", "3"]
@@ -65,7 +65,7 @@ def test_small_helpers() -> None:
 
 
 def test_target_params_and_label() -> None:
-    """A target selects an aggregate or a country/company/facility chain."""
+    """This function checks that a target selects an aggregate or a country/company/facility chain."""
     assert queries._Target(region="eu").params() == [("type", "eu")]
     target = queries._Target(country="ES", company=ES, facility=ES_GROUP)
     assert target.params() == [

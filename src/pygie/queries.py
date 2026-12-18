@@ -1,25 +1,25 @@
 """
-Check the arguments callers give and build GIE's query parameters.
+This module checks the arguments callers give and builds GIE's query parameters.
 
 Countries and their filters, day bounds, choices and the target of a
 request (:class:`_Target`). No HTTP requests.
 """
 
-from __future__ import annotations
+from __future__ import annotations  # For postponed evaluation of annotations
 
-from collections.abc import Iterable  # Tells one filter value from several.
-from dataclasses import dataclass  # Immutable value types.
-from typing import TYPE_CHECKING
+from collections.abc import Iterable  # For telling one filter value from several
+from dataclasses import dataclass  # For the immutable query target
+from typing import TYPE_CHECKING  # For imports needed only by the type checker
 
-import pandas as pd  # The tabular data type returned throughout.
+import pandas as pd  # For the day bound timestamps
 
 # Shared plumbing of the wrappers (logging, retries, frames, CLI).
-from wrapkit.frames import period_end, period_start
+from wrapkit.frames import period_end, period_start  # For the period bounds of a day
 
 if TYPE_CHECKING:
     # Imported only for type checking; these names are used purely in annotations.
-    import datetime as dt
-    from collections.abc import Sequence
+    import datetime as dt  # For date types
+    from collections.abc import Sequence  # For the choices type
 
 
 # --------------------------------------------------------------------------- #
@@ -27,7 +27,7 @@ if TYPE_CHECKING:
 # --------------------------------------------------------------------------- #
 def _as_list(values: object) -> list[str]:
     """
-    Normalise a filter value to a list of non-empty strings.
+    This function normalises a filter value to a list of non-empty strings.
 
     Args:
         values (object): ``None``, a string, a scalar or an iterable of them.
@@ -47,7 +47,7 @@ def _as_list(values: object) -> list[str]:
 
 def _countries(values: object) -> list[str]:
     """
-    Normalise country codes: upper case, duplicates dropped, order kept.
+    This function normalises country codes: upper case, duplicates dropped, order kept.
 
     Args:
         values (object): One code or several (``"ES"``, ``["es", "FR"]``).
@@ -60,7 +60,7 @@ def _countries(values: object) -> list[str]:
 
 def _country_filter(values: object) -> list[str]:
     """
-    Normalise the country filter of a data call, refusing an empty one.
+    This function normalises the country filter of a data call, refusing an empty one.
 
     ``None`` means no country. A filter given but holding no code (``[]``,
     ``""`` or ``--country ";"``) would otherwise be dropped and widen the
@@ -86,7 +86,7 @@ def _day_bounds(
     start: str | dt.date | None, end: str | dt.date | None
 ) -> tuple[pd.Timestamp | None, pd.Timestamp | None]:
     """
-    Turn inclusive period bounds into the first and last gas day.
+    This function turns inclusive period bounds into the first and last gas day.
 
     A bound is a period: ``2024``, ``2024-Q2``, ``2024-06`` or a day. ``start``
     is the period's first day; ``end`` covers its whole period, so
@@ -123,7 +123,7 @@ def _date_params(
     first: pd.Timestamp | None, last: pd.Timestamp | None, names: tuple[str, str]
 ) -> list[tuple[str, str]]:
     """
-    Render day bounds as query parameters.
+    This function renders day bounds as query parameters.
 
     Args:
         first (pd.Timestamp | None): First day, or ``None``.
@@ -143,7 +143,7 @@ def _date_params(
 
 def _choice(value: str | None, allowed: Sequence[str], name: str) -> str | None:
     """
-    Check an optional argument against its allowed values (case-insensitive).
+    This function checks an optional argument against its allowed values (case-insensitive).
 
     Args:
         value (str | None): The argument.
@@ -168,7 +168,7 @@ def _choice(value: str | None, allowed: Sequence[str], name: str) -> str | None:
 @dataclass(frozen=True)
 class _Target:
     """
-    One entity whose time series is requested.
+    This class describes one entity whose time series is requested.
 
     Exactly one of ``region`` and ``country`` is set; ``company`` needs
     ``country`` and ``facility`` needs ``company``, as GIE identifies a company
@@ -188,7 +188,7 @@ class _Target:
 
     def params(self) -> list[tuple[str, str]]:
         """
-        The query parameters selecting this entity.
+        This method returns the query parameters selecting this entity.
 
         Returns:
             list[tuple[str, str]]: ``type`` for an aggregate, otherwise
@@ -205,7 +205,7 @@ class _Target:
 
     def label(self) -> str:
         """
-        A short name for log lines.
+        This method returns a short name for log lines.
 
         Returns:
             str: The set fields joined by ``/``.
