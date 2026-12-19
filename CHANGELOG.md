@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ### Changed
 
+- `update_csv` runs on wrapkit's shared update, `update_frame`, instead of
+  chaining `read_existing`, `select_new` and `upsert` itself. What it adds,
+  keeps and returns is unchanged, and the first run goes through the same
+  sort as later runs (entity, plus variable in the tidy shape, then gas day),
+  the order the fetched rows already come in. A stored file with other
+  columns (the tidy shape against the wide one, for example) now raises
+  `wrapkit.incremental.SchemaChangeError` instead of being merged into a
+  mixed file.
 - Every import carries a comment on what the module uses it for, and every
   docstring summary starts with "This module", "This class", "This method" or
   "This function".

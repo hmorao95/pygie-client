@@ -47,7 +47,7 @@ request log line, configured by class attributes such as `rate_limit`,
 `retry_policy`, `key_env`, `key_header` and `force_user_agent`), the CLI log
 handlers and the `main()` runner, period parsing, snake_case names, the tidy frame and polars
 conversion, the incremental helpers (`read_existing`, `select_new`,
-`upsert`), the file writer and the Fire helpers. Fix shared bugs there,
+`update_frame`), the file writer and the Fire helpers. Fix shared bugs there,
 release a tag, then bump the pin here.
 
 What stays here: the dataset registry (`DATASETS`: platform, path, measure

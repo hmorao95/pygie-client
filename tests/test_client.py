@@ -13,6 +13,7 @@ import pandas as pd  # For reading back the written files
 import polars as pl  # For the polars frame type
 import pytest  # For fixtures, monkeypatching and raises
 import requests  # For sessions and transport errors
+from wrapkit.incremental import SchemaChangeError  # For the column-change error
 
 import pygie  # For the package-level rate limit
 from fakes import (
@@ -990,3 +991,13 @@ def test_update_csv_tidy_and_explicit_start(
     assert list(stored["variable"])[:3] == ["available_capacity"] * 3
     with pytest.raises(ValueError, match="not a daily time series"):
         client.update_csv(path, "storage_unavailability")
+
+
+def test_update_csv_refuses_another_shape(client: GIE, tmp_path: Path) -> None:
+    """This function checks that a tidy run on a wide extract raises instead of mixing rows."""
+    path = tmp_path / "storage.csv"
+    client.update_csv(path, "storage", country="ES")
+    written = path.read_bytes()
+    with pytest.raises(SchemaChangeError):
+        client.update_csv(path, "storage", country="ES", tidy=True)
+    assert path.read_bytes() == written

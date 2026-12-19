@@ -67,7 +67,11 @@ import pandas as pd  # For the DataFrames the client returns
 from wrapkit.client import BaseClient  # For the shared client base
 from wrapkit.frames import as_polars as _to_polars  # For the polars conversion
 from wrapkit.http import AnswerRetry, RateLimit, RetryPolicy  # For limit and retries
-from wrapkit.incremental import read_existing, select_new, upsert  # For the CSV updates
+from wrapkit.incremental import (
+    read_existing,  # For reading a stored extract
+    select_new,  # For picking new and revised rows
+    update_frame,  # For updating a stored CSV extract
+)
 from wrapkit.io import write_frame  # For the CSV/Excel/Parquet/JSON writers
 from wrapkit.log import package_logger  # For the package logger
 
@@ -1507,7 +1511,12 @@ class GIE(BaseClient):
         from ``lookback_days`` before the last stored gas day (operators turn
         estimates into confirmed values and correct recent days), then upsert
         on gas day and entity: new rows are appended and changed values
-        overwrite stale ones; stored history is kept.
+        overwrite stale ones; stored history is kept. The update is wrapkit's
+        ``update_frame``: the file is sorted by entity (and variable), then
+        gas day, and has the same bytes on every run. Use the same dataset and
+        options on every run: a stored file with other columns (the tidy shape
+        against the wide one, for example) raises
+        ``wrapkit.incremental.SchemaChangeError``.
 
         Args:
             path (str | Path): CSV to create or update in place.
@@ -1532,25 +1541,27 @@ class GIE(BaseClient):
                 last = pd.to_datetime(dates, format="ISO8601").max()
                 options["start"] = (last - pd.Timedelta(days=lookback_days)).date()
         fresh = self.get_data(spec.key, **options)
-        prior = read_existing(path, fresh, _numeric(values))
-        if prior.empty:
-            write_frame(fresh, path, "csv")
-            _log.info("Created %s with %d rows", path, len(fresh))
-            return fresh
-        delta = select_new(fresh, prior, keys, values)
-        if delta.empty:
-            _log.info("%s is already up to date", path)
-            return delta
         # Both shapes sort by entity (and variable) first, then by gas day.
-        combined = upsert(prior, fresh, keys, [*keys[1:], "date"])
-        write_frame(combined, path, "csv")
-        _log.info(
-            "Upserted %d new/revised rows into %s (%d rows total)",
-            len(delta),
+        result = update_frame(
             path,
-            len(combined),
+            fresh,
+            keys,
+            [*keys[1:], "date"],
+            value_cols=values,
+            number_cols=_numeric(values),
         )
-        return delta
+        if result.created:
+            _log.info("Created %s with %d rows", path, result.rows)
+        elif not result.written:
+            _log.info("%s is already up to date", path)
+        else:
+            _log.info(
+                "Upserted %d new/revised rows into %s (%d rows total)",
+                len(result.changes),
+                path,
+                result.rows,
+            )
+        return result.changes
 
 
 def _platform_name(platform: str) -> str:

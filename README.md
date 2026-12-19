@@ -236,7 +236,12 @@ With the extra installed (`pygie-client[polars]`), `as_polars=True` on `storage`
 `update_csv` writes the full extract on the first run; later runs re-fetch
 from `lookback_days` (30 by default) before the last stored gas day, upsert on
 the gas day and entity (plus `variable` with `tidy=True`), and leave the file
-untouched when nothing changed. It returns only the new/revised rows.
+untouched when nothing changed. It returns only the new/revised rows. The
+update is wrapkit's `update_frame`, so the file is sorted by entity (and
+variable), then gas day, and has the same bytes on every run. Use the same
+dataset and options on every run: a stored file with other columns (the tidy
+shape against the wide one) raises `wrapkit.incremental.SchemaChangeError`
+instead of mixing rows.
 `new_observations(existing, dataset, ...)` returns that delta for a DataFrame
 or CSV path without writing anything.
 
