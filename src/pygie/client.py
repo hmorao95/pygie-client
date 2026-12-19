@@ -815,7 +815,7 @@ class GIE(BaseClient):
                 company=str(r["company"]),
                 facility=facility,
             )
-            for _, r in table.iterrows()
+            for r in table.to_dict("records")
         ]
         if not targets:
             what = f"facility {facility}" if facility else f"company {company}"
@@ -865,7 +865,7 @@ class GIE(BaseClient):
                 company=row.get("company"),
                 facility=row.get("facility"),
             )
-            for _, row in keys.iterrows()
+            for row in keys.to_dict("records")
         ]
         if not targets:
             msg = (
