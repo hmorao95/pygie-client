@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-20
+
 ### Changed
 
 - `update_csv` runs on wrapkit's shared update, `update_frame`, instead of
@@ -269,7 +271,8 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 - Network-mocked test suite on hand-made fixtures, one opt-in live test,
   Sphinx docs.
 
-[Unreleased]: https://github.com/hmorao95/pygie-client/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/hmorao95/pygie-client/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/hmorao95/pygie-client/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/hmorao95/pygie-client/compare/v0.1.2...v0.2.0
 [0.1.2]: https://github.com/hmorao95/pygie-client/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/hmorao95/pygie-client/compare/v0.1.0...v0.1.1
