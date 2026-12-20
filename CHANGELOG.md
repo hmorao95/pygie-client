@@ -111,6 +111,8 @@ and this project adheres to [Semantic Versioning](https://semver.org).
   `queries.py` and `frames.py`; `__version__` is defined in
   `pygie/__init__.py`. The `pygie-client` console script now targets
   `pygie.cli:cli`. Public imports from `pygie` are unchanged.
+- CI also runs the tests on Python 3.13 (a `test` job on 3.12 and 3.13), so
+  every Python version the classifiers claim is tested.
 
 ### Removed
 
