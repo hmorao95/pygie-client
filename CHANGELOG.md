@@ -7,6 +7,95 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+### Fixed
+
+- `update_csv` left gaps in a file that holds several countries, companies or
+  facilities. It went back `lookback_days` from the last gas day of the whole
+  file, so an entity that was new to the file, reported again after a longer
+  silence, or was updated by another call on the same file never got its
+  earlier days. Each entity is now updated from its own last gas day with a
+  value, and a new one is fetched from the file's first gas day. An ordinary
+  run makes as many requests as before; a plant that has closed or never
+  reports costs one request a run.
+- `update_csv` no longer goes back further than the file's first gas day. A
+  second, identical run used to lengthen a file shorter than the look-back
+  backwards. An explicit `start` still does.
+- A wide file could not be updated any more once GIE had added a field to its
+  records, and the error named an option that `update_csv` did not take. It
+  now does: `allow_schema_change=True`, or `--allow-schema-change` on the
+  command line. The error names this and the other way on, a new file.
+- `storage`, `lng` and the exports held a gas day twice when GIE published a
+  day while a series of more than 300 gas days was being read. Each day comes
+  once now, and a day that GIE takes out meanwhile makes no other one go
+  missing.
+- `facility=` with `level="company"` or `level="country"` dropped the facility
+  without a message and returned every company or country, or the one also
+  named in the call. It now raises `ValueError`; leave out `facility=` to get
+  what such a call returned.
+- On the command line, `--start 2024.10` and `--end 2024.10` meant January 2024.
+  They now mean October, as in Python. `2024.1` is January, as before.
+- A day that can be read in two ways, such as `01/11/2026`, was read with the
+  month first. It now raises `ValueError`, as does a day without a year of
+  four digits (`30/11/26`, `1 Dec`) and the number `2024.1`. A day with one
+  reading, such as `30/11/2026`, is read as before.
+- `end="today"` could stop at the day before.
+- A client that replays a snapshot no longer asks for an API key.
+- An error message that quotes an answer masks the API key before it shortens
+  the text, and two messages that did not mask it now do. GIE is not known to
+  repeat the key in an answer.
+
+### Changed
+
+- When a facility changes operator, GIE keeps its history under a separate code.
+  Once GIE lists that code, `update_csv` adds its days since the file's first
+  gas day; it used to add the last 30 of the file at most. They stand next to
+  the same days stored under the old code, so begin a new file after such a
+  change.
+- A stored file of the other shape or dataset is refused before anything is
+  fetched; it used to be after.
+- On the command line, `update-csv` also uses `--start` for a file that holds
+  a header but no rows.
+- Document that the United Kingdom has two codes: `GB` until 30 December 2020
+  and `GB*` since.
+- wrapkit 0.11.6 or later is now required (`wrapkit>=0.11.6,<0.12`); before,
+  any 0.11 version was accepted. With wrapkit 0.11.0 to 0.11.2 the API key was
+  sent on when an answer redirected to another host, and a snapshot recorded
+  with `WRAPKIT_SNAPSHOT=record` kept the key if an answer repeated it. Up to
+  0.11.5, a key with signs such as `+` or `/` that an answer repeated in
+  URL-encoded form was kept in snapshots and shown in error messages; a key of
+  letters and digits only was masked there. No redirect of GIE's API to another
+  host and no answer that repeats the key is known. Before you share a snapshot
+  recorded with an earlier version, search its files for your key.
+- `uv.lock` moves wrapkit from 0.11.0 to 0.11.8.
+
+### Files to fetch again
+
+| File | How to recognise it | What to do |
+|---|---|---|
+| CSV kept with `update_csv` that holds several countries, companies or facilities | The lines of Python below show an entity whose first day is later than that of the file, or with days missing | Run the same call once with `start` set to the file's first day, or, on the command line, with a `--lookback-days` that reaches it, such as 6000 |
+| CSV, Excel, Parquet or JSON file with more than 300 gas days of an entity, written with `to_csv`, `to_excel`, `to_parquet`, `to_json` or `--out` | The same entity and `date` (and `variable` in the tidy shape) twice, always beside each other | Drop the second row, or fetch again |
+| File made on the command line with a month such as `2024.10` (only October is affected) | It starts or ends in January, not October | Fetch again |
+| File made with a day such as `01/11/2026`, day first | It starts or ends on 11 January, not 1 November | Fetch again |
+| File made with `facility=` and `level="company"` or `"country"` | It holds every company or country, not the facility | Fetch again without `level` |
+| File with `GB` only | The United Kingdom stops on 30 December 2020 | Add `GB*` to the countries; `update_csv` fetches it from the file's first day |
+
+```python
+import pandas as pd
+
+entity = ["region", "country", "company", "facility"]
+rows = pd.read_csv("storage_es.csv", dtype=str, keep_default_na=False)
+rows["date"] = pd.to_datetime(rows["date"])
+if "status" in rows:
+    rows = rows[rows["status"] != "N"]  # days without data
+days = rows.drop_duplicates([*entity, "date"]).groupby(entity)["date"]
+gaps = days.agg(["min", "max", "count"])
+gaps["missing"] = (gaps["max"] - gaps["min"]).dt.days + 1 - gaps["count"]
+print(gaps.to_string())
+```
+
+A late first day or a missing one is not always a fault: GIE has no data for
+every day of every operator. A second run with `start` changes nothing then.
+
 ## [0.3.0] - 2026-12-20
 
 ### Changed

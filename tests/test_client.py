@@ -8,6 +8,7 @@ import math  # For checking NaN values
 import sys  # For hiding polars from the import system
 from pathlib import Path  # For the temporary output paths
 from typing import cast  # For typed fakes
+from urllib.parse import quote  # For the form a key has in a URL
 
 import pandas as pd  # For reading back the written files
 import polars as pl  # For the polars frame type
@@ -19,6 +20,7 @@ import pygie  # For the package-level rate limit
 from fakes import (
     BCN,  # For the Barcelona fixture terminal code
     CTG,  # For the Cartagena fixture terminal code
+    DAYS,  # For the gas days of the fake
     ES,  # For the Spanish fixture company code
     ES_GROUP,  # For a Spanish fixture facility code
     ES_LNG,  # For the Spanish LNG fixture company code
@@ -29,6 +31,7 @@ from fakes import (
     FR_B,  # For another French facility code
     MUG,  # For the Mugardos fixture terminal code
     PT,  # For the Portuguese fixture company code
+    CannedAdapter,  # For answers below a real session
     FakeGIE,  # For the fake API client
     FakeResponse,  # For canned responses
     FakeSession,  # For the fake session
@@ -36,6 +39,7 @@ from fakes import (
     limited,  # For a rate-limited answer
     series_queries,  # For the series requests made
     session_client,  # For a client on a fake session
+    storage_record,  # For one day of storage data
 )
 from pygie import GIE, KEY_ENV  # For the client and the key variable
 from pygie import client as client_module  # For the module's private helpers
@@ -190,16 +194,19 @@ def test_error_payload_with_status_200() -> None:
 
 def test_errors_never_quote_the_key() -> None:
     """This function checks that an answer or exception that echoes the key is reported with it masked."""
+    refused = FakeResponse(403)
+    refused.reason = f"Forbidden for {FAKE_KEY}"
     session = FakeSession(
         FakeResponse(200, {"error": "denied", "message": f"bad key {FAKE_KEY}"}),
         FakeResponse(403, {"message": f"forbidden for {FAKE_KEY}"}),
         FakeResponse(404, None, f"<html>no {FAKE_KEY}</html>"),
         FakeResponse(200, None, f"oops {FAKE_KEY}"),
         requests.ConnectionError(f"refused, headers={{'x-key': '{FAKE_KEY}'}}"),
+        refused,
     )
     gie = session_client(session, max_retries=0)
     messages = []
-    for _ in range(5):
+    for _ in range(6):
         with pytest.raises(RuntimeError) as excinfo:
             gie._request("alsi", "", [("country", "ES")])
         messages.append(str(excinfo.value))
@@ -210,6 +217,75 @@ def test_errors_never_quote_the_key() -> None:
     assert "HTTP 404" in messages[2]
     assert "other than JSON" in messages[3]
     assert "request to alsi/api failed" in messages[4]
+    assert "Forbidden for" in messages[5]
+
+
+def test_errors_never_quote_part_of_the_key() -> None:
+    """This function checks that the key is masked before an answer is cut, in every message that quotes one."""
+    text = "x" * 285 + FAKE_KEY
+    page = "x" * 190 + FAKE_KEY
+    session = FakeSession(
+        FakeResponse(200, {"error": text}),
+        FakeResponse(403, None, page),
+        FakeResponse(403, [page]),
+        FakeResponse(200, None, page),
+        FakeResponse(200, [page]),
+        FakeResponse(200, page),
+    )
+    gie = session_client(session, max_retries=0)
+    for number in range(6):
+        with pytest.raises(RuntimeError) as excinfo:
+            gie.storage("ES") if number < 5 else gie.companies()
+        assert FAKE_KEY[:6] not in str(excinfo.value)
+    assert not session.responses
+
+
+def test_errors_never_quote_the_key_url_encoded() -> None:
+    """This function checks that a key with signs is masked in the form it has in a URL too."""
+    key = "ab+cd/ef=gh"
+    for echoed in (quote(key, safe=""), quote(key, safe="").lower()):
+        gie = session_client(
+            FakeSession(FakeResponse(200, {"error": f"denied: {echoed}"})), key
+        )
+        with pytest.raises(RuntimeError, match="denied") as excinfo:
+            gie.storage("ES")
+        assert echoed not in str(excinfo.value)
+
+
+def test_the_key_does_not_follow_a_redirect() -> None:
+    """This function checks that the key stays with GIE when an answer points to another host."""
+    elsewhere = "https://elsewhere.example/api"
+    adapter = CannedAdapter({"last_page": 1, "data": []}, moved_to=elsewhere)
+    with GIE(FAKE_KEY) as gie:
+        gie.session.mount("https://", adapter)
+        assert gie.storage("ES").empty
+    first, second = adapter.sent
+    assert first.headers["x-key"] == FAKE_KEY
+    assert str(second.url).startswith(elsewhere)
+    assert FAKE_KEY not in str(second.headers)
+
+
+def test_snapshot_replays_without_a_key(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """This function checks that a recorded answer can be replayed without a key, which the snapshot does not hold."""
+    body = {"last_page": 1, "data": [storage_record("ES", DAYS[0], 0, None)]}
+    monkeypatch.setenv("WRAPKIT_SNAPSHOT_DIR", str(tmp_path / "answers"))
+    monkeypatch.setenv("WRAPKIT_SNAPSHOT", "record")
+    with caplog.at_level(logging.DEBUG, logger="pygie"), GIE(FAKE_KEY) as gie:
+        gie.session.mount("https://", CannedAdapter(body))
+        recorded = gie.storage("ES", start="2024")
+    monkeypatch.setenv("WRAPKIT_SNAPSHOT", "replay")
+    replayed = GIE().storage("ES", start="2024")
+    pd.testing.assert_frame_equal(replayed, recorded)
+    assert len(replayed) == 1
+    files = [p for p in tmp_path.rglob("*") if p.is_file()]
+    assert files
+    assert not [p for p in files if FAKE_KEY.encode() in p.read_bytes()]
+    assert FAKE_KEY not in caplog.text
+    monkeypatch.setenv("WRAPKIT_SNAPSHOT", "record")
+    with pytest.raises(ValueError, match="No GIE API key"):
+        GIE().storage("ES", start="2024")
 
 
 def test_http_error_shapes() -> None:
@@ -459,6 +535,53 @@ def test_pages_reject_bad_envelope_and_cap(
     assert "Stopped after 3 pages" in caplog.text
 
 
+def test_a_day_published_while_paging_comes_once(
+    client: GIE, fake: FakeGIE, tmp_path: Path
+) -> None:
+    """This function checks that a new gas day, which moves every row down a page, repeats no day and loses none."""
+    days = pd.date_range("2022-01-01", periods=901)
+
+    def publish(page: int) -> None:
+        fake.days = days[:-1] if page == 1 else days
+
+    fake.before_page = publish
+    path = client.to_csv(tmp_path / "es.csv", "storage", country="ES")
+    # All days but the new one, which was not there when its page was read.
+    assert list(pd.read_csv(path)["date"]) == [f"{d:%Y-%m-%d}" for d in days[:-1]]
+    tidy = client.lng("ES", tidy=True)
+    assert list(tidy.loc[tidy["variable"] == "send_out", "date"]) == list(days[:-1])
+    assert [q["page"] for q in series_queries(fake)] == ["1", "2", "3", "4"] * 2
+
+
+@pytest.mark.parametrize(
+    ("length", "page", "asked"),
+    [(901, 2, "1213"), (901, 4, "12343"), (900, 3, "1232")],
+)
+def test_a_day_taken_out_while_paging_loses_no_other(
+    client: GIE, fake: FakeGIE, length: int, page: int, asked: str
+) -> None:
+    """This function checks that a day that moves up to a page already read is fetched from there."""
+    days = pd.date_range("2022-01-01", periods=length)
+    fake.days = days
+
+    def take_out(number: int) -> None:
+        if number == page:
+            fake.left_out["ES"] = {f"{days[-1]:%Y-%m-%d}"}
+
+    fake.before_page = take_out
+    assert list(client.storage("ES")["date"]) == list(days)
+    # The page before the one that begins too late is read again.
+    assert "".join(q["page"] for q in series_queries(fake)) == asked
+
+
+def test_missing_days_inside_a_page_cost_no_request(client: GIE, fake: FakeGIE) -> None:
+    """This function checks that days GIE does not have are no reason to read a page again."""
+    fake.days = pd.date_range("2022-01-01", periods=900)
+    fake.left_out["ES"] = {"2022-03-01", "2022-03-02", "2023-11-05"}
+    assert len(client.storage("ES")) == 897
+    assert len(fake.calls) == 3
+
+
 # --------------------------------------------------------------------------- #
 # Listings
 # --------------------------------------------------------------------------- #
@@ -640,6 +763,21 @@ def test_storage_argument_errors(client: GIE) -> None:
         ValueError, match="No company in the AGSI listing for country ES, company X"
     ):
         client.storage("ES", company="X", level="company")
+
+
+@pytest.mark.parametrize("level", ["company", "country"])
+def test_facility_with_a_coarser_level_is_refused(
+    client: GIE, fake: FakeGIE, level: str
+) -> None:
+    """This function checks that facility= is not dropped with level= company or country, which gave every one of them."""
+    with pytest.raises(ValueError, match=f"level='{level}' .* leave level out"):
+        client.storage(facility=FR_B, level=level)
+    with pytest.raises(ValueError, match="facility selects one facility"):
+        client.lng("ES", ES_LNG, BCN, level=level)
+    assert fake.calls == []
+    # The two ways out that the message names.
+    assert set(client.storage(facility=FR_B)["facility"]) == {FR_B}
+    assert set(client.storage("FR", FR)["company"]) == {FR}
 
 
 def test_dates_are_also_filtered_locally(client: GIE, fake: FakeGIE) -> None:
@@ -914,12 +1052,12 @@ def test_update_csv_cycle(client: GIE, fake: FakeGIE, tmp_path: Path) -> None:
     created = client.update_csv(path, "storage", country=["ES", "FR"], end="2024-01-10")
     assert len(created) == 20
     before = path.read_text("utf-8")
-    # The look-back starts 30 days before the last stored day.
+    # The look-back of 30 days stops at the file's first day.
     assert client.update_csv(
         path, "storage", country=["ES", "FR"], end="2024-01-10"
     ).empty
     assert path.read_text("utf-8") == before
-    assert series_queries(fake)[-1]["from"] == "2023-12-11"
+    assert series_queries(fake)[-1]["from"] == "2024-01-01"
     # A revision and two new days are upserted; history is kept.
     fake.revised["FR", "2024-01-09"] = "35.0000"
     changed = client.update_csv(path, "storage", lookback_days=2, country=["ES", "FR"])

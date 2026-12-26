@@ -20,6 +20,13 @@ from pygie import frames, queries  # For the frame and query helpers
         ("2024-02", "2024-02", "2024-02-01", "2024-02-29"),
         ("2024-06-15", "2024-06-15T12:00", "2024-06-15", "2024-06-15"),
         (pd.Timestamp("2024-01-05").date(), None, "2024-01-05", None),
+        (pd.Timestamp("2024-01-05 18:00"), None, "2024-01-05", None),
+        ("2024.10", "2024.10", "2024-10-01", "2024-10-31"),
+        (2024, 202410, "2024-01-01", "2024-10-31"),
+        # One reading only: 13 or more cannot be a month.
+        ("30/11/2026", "11/30/2026", "2026-11-30", "2026-11-30"),
+        ("11/11/2026", "1 Dec 2026", "2026-11-11", "2026-12-01"),
+        ("20261101", "11/2026", "2026-11-01", "2026-11-30"),
         (None, None, None, None),
     ],
 )
@@ -36,6 +43,53 @@ def test_day_bounds_reject_reversed_and_bad() -> None:
         queries._day_bounds("2024-02", "2024-01")
     with pytest.raises(ValueError, match="Cannot parse"):
         queries._day_bounds("someday", None)
+
+
+@pytest.mark.parametrize(
+    "bound",
+    [
+        "01/11/2026",
+        "01.11.2026",
+        "1-11-2026 12:00",
+        "Sun 01/11/2026",
+        "01 / 11 / 2026",
+        "30/11/26",
+        "1 Dec",
+        "12:00",
+        2024.1,
+    ],
+)
+def test_day_bounds_reject_two_readings(bound: Any) -> None:
+    """This function checks that a date with more than one reading is an error that names the accepted form."""
+    with pytest.raises(ValueError, match=r"start=.* more than one way.*2026-11-01"):
+        queries._day_bounds(bound, None)
+    with pytest.raises(ValueError, match=r"end=.* more than one way.*2026-11-01"):
+        queries._day_bounds(None, bound)
+
+
+@pytest.mark.parametrize(
+    ("given", "text"),
+    [
+        ("30/11/2026", "2026-11-30"),
+        ("11-30-2026", "2026-11-30"),
+        ("7. 7. 2026", "2026-07-07"),
+        ("30.11.2026 18:00", "2026-11-30 18:00"),
+        ("2026-11-30", "2026-11-30"),
+        ("11/2026", "11/2026"),
+    ],
+)
+def test_a_day_with_its_year_last_is_rewritten(given: str, text: str) -> None:
+    """This function checks that a day with one reading reaches the period parser in ISO form."""
+    assert queries._bound_text(given, "start") == text
+
+
+def test_day_bounds_today_is_included() -> None:
+    """This function checks that end="today" keeps the current day, though the clock is read twice."""
+    day = pd.Timestamp.now().normalize()
+    for _ in range(50):
+        _, last = queries._day_bounds(None, "today")
+        assert last is not None
+        assert last >= day
 
 
 def test_small_helpers() -> None:

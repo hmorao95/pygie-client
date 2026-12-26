@@ -31,6 +31,7 @@ from wrapkit.io import write_frame  # For writing a result to a file
 from wrapkit.log import configure_logging  # For the CLI's console and log-file handlers
 
 from pygie.client import GIE, _log  # For the default client and its logger
+from pygie.incremental import _has_rows  # For telling a first run
 
 if TYPE_CHECKING:
     import pandas as pd  # For the DataFrame type
@@ -43,11 +44,11 @@ _CLI_HANDLER_FLAG = "_pygie_cli_handler"
 # Command line
 # --------------------------------------------------------------------------- #
 # Bare boolean flags pinned to True by main(), so ``--tidy`` works anywhere.
-_BOOL_FLAGS = ("tidy",)
+_BOOL_FLAGS = ("tidy", "allow_schema_change")
 
 # CLI arguments kept as typed: python-fire would read an EIC such as
-# ``21X-BE-A-A0A0A-Y`` as an expression and ``ES,FR`` as a tuple. Several
-# values are separated by ``;``.
+# ``21X-BE-A-A0A0A-Y`` as an expression, ``ES,FR`` as a tuple and the month
+# ``2024.10`` as the number 2024.1. Several values are separated by ``;``.
 _RAW_TEXT_ARGS = (
     "dataset",
     "country",
@@ -67,6 +68,8 @@ _RAW_TEXT_ARGS = (
     "message",
     "report_type",
     "published",
+    "start",
+    "end",
 )
 
 
@@ -205,7 +208,8 @@ class _Cli:
         This method fetches the daily AGSI+ gas storage series.
 
         Args:
-            country (str | None): Country codes, separated by ``;``.
+            country (str | None): Country codes, separated by ``;``. ``GB`` ends
+                on 30 December 2020 and ``GB*`` begins the day after.
             company (str | None): Company EIC.
             facility (str | None): Facility EIC.
             start (str | None): First gas day (a period).
@@ -247,7 +251,8 @@ class _Cli:
         This method fetches the daily ALSI LNG terminal series.
 
         Args:
-            country (str | None): Country codes, separated by ``;``.
+            country (str | None): Country codes, separated by ``;``. ``GB`` ends
+                on 30 December 2020 and ``GB*`` begins the day after.
             company (str | None): Company EIC.
             facility (str | None): Terminal EIC.
             start (str | None): First gas day (a period).
@@ -379,6 +384,7 @@ class _Cli:
         lookback_days: int = 30,
         *,
         tidy: bool = False,
+        allow_schema_change: bool = False,
     ) -> str:
         """
         This method incrementally updates a long CSV and reports the row count.
@@ -386,20 +392,27 @@ class _Cli:
         Args:
             path (str): CSV to create or update; a bare name goes to ``outputs/``.
             dataset (str): ``storage`` or ``lng``.
-            country (str | None): Country codes, separated by ``;``.
+            country (str | None): Country codes, separated by ``;``. Since 31
+                December 2020 the United Kingdom is ``GB*``.
             company (str | None): Company EIC.
             facility (str | None): Facility EIC.
             region (str | None): Aggregate instead (``eu``, ``ne``, ``ai``).
             level (str | None): ``country``, ``company`` or ``facility``.
-            start (str | None): First gas day on the initial run.
-            lookback_days (int): Days re-fetched before the last stored day.
+            start (str | None): First gas day on the initial run; not used once
+                the file has rows.
+            lookback_days (int): Days re-fetched before the last stored day of
+                each country, company or facility; no further back than the
+                file's first day.
             tidy (bool): Keep the CSV in the tidy long shape.
+            allow_schema_change (bool): Go on when GIE has added or dropped a
+                field since the wide file was written.
 
         Returns:
             str: A status line with the number of rows added or revised.
         """
         path = resolve_out(path)
         kwargs: dict[str, Any] = {
+            "allow_schema_change": allow_schema_change,
             "country": _split(country),
             "company": company,
             "facility": facility,
@@ -407,7 +420,7 @@ class _Cli:
             "level": level,
             "tidy": tidy,
         }
-        if start and not Path(path).exists():
+        if start and not _has_rows(Path(path)):
             kwargs["start"] = as_text(start)
         changed = self._gie.update_csv(
             path, dataset, lookback_days=lookback_days, **kwargs

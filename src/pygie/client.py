@@ -59,7 +59,14 @@ from __future__ import annotations  # For postponed evaluation of annotations
 
 import dataclasses  # For giving the 429 retries their own budget
 from pathlib import Path  # For the output file paths
-from typing import TYPE_CHECKING, Any, Literal, overload, override  # For type hints
+from typing import (
+    TYPE_CHECKING,  # For imports needed only by the type checker
+    Any,  # For options and decoded answers
+    Literal,  # For the overloads by output type
+    cast,  # For the frame type of an update
+    overload,  # For the overloads by output type
+    override,  # For marking wrapkit's hooks
+)
 
 import pandas as pd  # For the DataFrames the client returns
 
@@ -95,6 +102,11 @@ from pygie.frames import (
     _umm_frame,  # For the UMM frame
     _unavailability_frame,  # For the unavailability frame
 )
+from pygie.incremental import (
+    _changed_fields,  # For fields added or dropped since a file was written
+    _check_shape,  # For refusing a file of another shape
+    _held,  # For what a stored file holds
+)
 from pygie.queries import (
     _choice,  # For checking a choice
     _countries,  # For the country codes
@@ -107,7 +119,12 @@ from pygie.queries import (
 if TYPE_CHECKING:
     # Imported only for type checking; these names are used purely in annotations.
     import datetime as dt  # For date types
-    from collections.abc import Iterable, Mapping, Sequence  # For argument types
+    from collections.abc import (
+        Callable,  # For the masking argument
+        Iterable,  # For the filter values
+        Mapping,  # For decoded answers
+        Sequence,  # For the query parameters
+    )
 
     import polars as pl  # For the polars return type
     import requests  # For the response type
@@ -117,6 +134,7 @@ if TYPE_CHECKING:
     from pygie.datasets import (
         Dataset,  # For the dataset spec type
     )
+    from pygie.incremental import _Held  # For what a stored file holds
 
 # Package name.
 _PACKAGE = "pygie"
@@ -222,12 +240,14 @@ def _block_wait(resp: requests.Response) -> float | None:
     return _BLOCK_SECONDS if seconds is None else seconds
 
 
-def _error_text(resp: requests.Response) -> str:
+def _error_text(resp: requests.Response, mask: Callable[[str], str] = str) -> str:
     """
     This function extracts a short message from a failed HTTP answer.
 
     Args:
         resp (requests.Response): The failed answer.
+        mask (Callable[[str], str]): Hides the key; applied before the text is
+            cut, so that no part of a key is left at the end.
 
     Returns:
         str: The message.
@@ -235,30 +255,33 @@ def _error_text(resp: requests.Response) -> str:
     try:
         body = resp.json()
     except ValueError:
-        return resp.text.strip()[:200] or resp.reason or "no details"
+        return mask(resp.text.strip())[:200] or resp.reason or "no details"
     if isinstance(body, dict) and (body.get("message") or body.get("error")):
-        return _payload_error(body)
-    return str(body)[:200]
+        return _payload_error(body, mask)
+    return mask(str(body))[:200]
 
 
-def _http_error(resp: requests.Response, label: str) -> str:
+def _http_error(
+    resp: requests.Response, label: str, mask: Callable[[str], str] = str
+) -> str:
     """
     This function returns the message of the error raised for an HTTP error answer.
 
-    The answer may echo the key: mask the message (``GIE._mask``) before
-    raising it.
+    The answer may echo the key, which ``mask`` (``GIE._mask``) hides.
 
     Args:
         resp (requests.Response): The failed answer.
         label (str): Secret-free name of the request.
+        mask (Callable[[str], str]): Hides the key in the answer's text.
 
     Returns:
         str: ``GIE API error (HTTP <status>) for <label>: <detail>``.
     """
-    return f"GIE API error (HTTP {resp.status_code}) for {label}: {_error_text(resp)}"
+    text = _error_text(resp, mask)
+    return f"GIE API error (HTTP {resp.status_code}) for {label}: {text}"
 
 
-def _payload_error(payload: Mapping[str, Any]) -> str:
+def _payload_error(payload: Mapping[str, Any], mask: Callable[[str], str] = str) -> str:
     """
     This function describes the error of an API answer.
 
@@ -267,12 +290,13 @@ def _payload_error(payload: Mapping[str, Any]) -> str:
 
     Args:
         payload (Mapping[str, Any]): The decoded answer.
+        mask (Callable[[str], str]): Hides the key in the answer's text.
 
     Returns:
         str: ``<error>: <message>``, with a hint when the key is the problem.
     """
     parts = [str(payload[k]) for k in ("error", "message") if payload.get(k)]
-    text = ": ".join(dict.fromkeys(parts))[:300]
+    text = mask(": ".join(dict.fromkeys(parts)))[:300]
     if "key" in text.lower():
         text += f" (check {KEY_ENV}; register for a free key at {_REGISTER_URL})"
     return text
@@ -380,19 +404,21 @@ class GIE(BaseClient):
         """
         This method returns the API key, or explains how to set one.
 
+        A client that replays a snapshot sends no request and needs no key.
+
         Returns:
             str: The key.
 
         Raises:
             ValueError: If no key is configured.
         """
-        if self._api_key is None:
+        if self._api_key is None and not self._replaying:
             msg = (
                 f"No GIE API key: pass api_key=... or set the {KEY_ENV} "
                 f"environment variable. Register for a free key at {_REGISTER_URL}."
             )
             raise ValueError(msg)
-        return self._api_key
+        return self._require_key()
 
     @override
     def _retry_policy(self) -> RetryPolicy:
@@ -484,7 +510,7 @@ class GIE(BaseClient):
             RuntimeError: If the API answers with an HTTP error.
         """
         if resp.status_code >= 400:  # ruff: ignore[magic-value-comparison] - HTTP error statuses
-            raise RuntimeError(self._mask(_http_error(resp, label)))
+            raise RuntimeError(self._mask(_http_error(resp, label, self._mask)))
 
     @override
     def _decode_json(self, resp: requests.Response, label: str) -> Any:
@@ -504,9 +530,9 @@ class GIE(BaseClient):
         try:
             return resp.json()
         except ValueError:
-            msg = self._mask(
+            msg = (
                 f"GIE API answered {label} with something other than JSON: "
-                f"{resp.text.strip()[:200]}"
+                f"{self._mask(resp.text.strip())[:200]}"
             )
             raise RuntimeError(msg) from None
 
@@ -541,9 +567,51 @@ class GIE(BaseClient):
         resp = self._send("GET", url, params=list(params), label=label)
         payload = self._decode_json(resp, label)
         if isinstance(payload, dict) and payload.get("error"):
-            msg = self._mask(f"GIE API error for {label}: {_payload_error(payload)}")
+            msg = f"GIE API error for {label}: {_payload_error(payload, self._mask)}"
             raise RuntimeError(msg)
         return payload
+
+    def _page(
+        self, platform: str, path: str, params: Sequence[tuple[str, str]], page: int
+    ) -> tuple[list[dict[str, Any]], int]:
+        """
+        This method fetches one page of a query.
+
+        Args:
+            platform (str): ``agsi``, ``alsi`` or ``iip``.
+            path (str): Path below the API root.
+            params (Sequence[tuple[str, str]]): Query parameters without
+                ``page`` and ``size``.
+            page (int): The page, from 1.
+
+        Returns:
+            tuple[list[dict[str, Any]], int]: The page's ``data`` records and
+            the number of the last page.
+
+        Raises:
+            RuntimeError: If the answer is not a data envelope.
+        """
+        payload = self._request(
+            platform,
+            path,
+            [*params, ("page", str(page)), ("size", str(_PAGE_SIZE))],
+        )
+        data = payload.get("data") if isinstance(payload, dict) else None
+        if not isinstance(data, list):
+            text = self._mask(str(payload))[:200]
+            msg = f"Unexpected answer from {platform}/api/{path}: {text}"
+            raise RuntimeError(msg)  # ruff: ignore[type-check-without-type-error] - a bad payload, not a bad argument
+        records = [r for r in data if isinstance(r, dict)]
+        last = _as_int(payload.get("last_page"))
+        _log.debug(
+            "%s/api/%s: page %d of %d (%d records)",
+            platform,
+            path,
+            page,
+            last,
+            len(records),
+        )
+        return records, last
 
     def _pages(
         self, platform: str, path: str, params: Sequence[tuple[str, str]]
@@ -559,32 +627,12 @@ class GIE(BaseClient):
 
         Returns:
             list[dict[str, Any]]: The records of all pages, in API order.
-
-        Raises:
-            RuntimeError: If an answer is not a data envelope.
         """
         records: list[dict[str, Any]] = []
         for page in range(1, _MAX_PAGES + 1):
-            payload = self._request(
-                platform,
-                path,
-                [*params, ("page", str(page)), ("size", str(_PAGE_SIZE))],
-            )
-            data = payload.get("data") if isinstance(payload, dict) else None
-            if not isinstance(data, list):
-                msg = f"Unexpected answer from {platform}/api/{path}: {str(payload)[:200]}"
-                raise RuntimeError(msg)  # ruff: ignore[type-check-without-type-error] - a bad payload, not a bad argument
-            records.extend(r for r in data if isinstance(r, dict))
-            last = _as_int(payload.get("last_page"))
-            _log.debug(
-                "%s/api/%s: page %d of %d (%d records so far)",
-                platform,
-                path,
-                page,
-                last,
-                len(records),
-            )
-            if page >= last or not data:
+            rows, last = self._page(platform, path, params, page)
+            records.extend(rows)
+            if page >= last or not rows:
                 return records
         _log.warning("Stopped after %d pages of %s/api/%s", _MAX_PAGES, platform, path)
         return records
@@ -624,6 +672,8 @@ class GIE(BaseClient):
         """
         if platform not in self._listings:
             payload = self._request(platform, "about", [("show", "listing")])
+            if isinstance(payload, str):
+                payload = self._mask(payload)  # quoted in the error it causes
             self._listings[platform] = _listing_companies(payload)
         return self._listings[platform]
 
@@ -768,6 +818,13 @@ class GIE(BaseClient):
                 msg = "region selects an aggregate; drop country, company, facility and level."
                 raise ValueError(msg)
             return [_Target(region=aggregate)]
+        if facility and depth in {"country", "company"}:
+            msg = (
+                f"facility selects one facility, but level='{depth}' asks for every "
+                f"{depth}: leave level out for that facility, or give its "
+                f"{depth} instead of facility."
+            )
+            raise ValueError(msg)
         if depth is not None:
             return self._expand(platform, depth, countries, company, facility)
         if facility or company:
@@ -882,19 +939,76 @@ class GIE(BaseClient):
     # ------------------------------------------------------------------ #
     # Time series
     # ------------------------------------------------------------------ #
+    def _days(
+        self,
+        spec: Dataset,
+        target: _Target,
+        first: pd.Timestamp | None,
+        last: pd.Timestamp | None,
+        held: _Held | None = None,
+    ) -> tuple[list[dict[str, Any]], bool]:
+        """
+        This method fetches the daily records of one entity, each gas day once.
+
+        GIE numbers the pages from the newest day on. A day published while
+        the pages are read moves every row down, so the last day of a page
+        comes again on the next one: the record read first is kept. A day
+        taken out moves the rows up, and one of them would be missed: a page
+        that does not begin where the one before ended has that one read again.
+
+        For an update, older pages are read only if the newer ones hold a value
+        that is new to the file (:meth:`_Held.suffices`).
+
+        Args:
+            spec (Dataset): ``storage`` or ``lng``.
+            target (_Target): The entity.
+            first (pd.Timestamp | None): First gas day.
+            last (pd.Timestamp | None): Last gas day.
+            held (_Held | None): What the file to update holds.
+
+        Returns:
+            tuple[list[dict[str, Any]], bool]: The records, as
+            :func:`_report_records` gives them, and whether every page was
+            read.
+        """
+        params = [*target.params(), *_date_params(first, last, ("from", "to"))]
+        records: dict[pd.Timestamp, dict[str, Any]] = {}
+        before: list[pd.Timestamp] = []
+        for page in range(1, _MAX_PAGES + 1):
+            rows, pages = self._page(spec.platform, "", params, page)
+            found = _report_records(rows, target, first, last)
+            days = [r["date"] for r in found]
+            if before and (not rows or _days_between(before, days)):
+                again, _ = self._page(spec.platform, "", params, page - 1)
+                found += _report_records(again, target, first, last)
+            for record in found:
+                records.setdefault(record["date"], record)
+            if page >= pages or not rows:
+                break
+            newest_first = bool(days) and days[0] >= days[-1]
+            if (
+                held is not None
+                and newest_first
+                and held.suffices(target, [*records.values()], spec)
+            ):
+                return list(records.values()), False
+            before = days
+        return list(records.values()), True
+
     def _series(
         self,
         key: str,
-        country: str | Iterable[str] | None,
-        company: str | None,
-        facility: str | None,
-        start: str | dt.date | None,
-        end: str | dt.date | None,
+        country: str | Iterable[str] | None = None,
+        company: str | None = None,
+        facility: str | None = None,
+        start: str | dt.date | None = None,
+        end: str | dt.date | None = None,
         *,
-        region: str | None,
-        level: str | None,
-        tidy: bool,
-        as_polars: bool,
+        region: str | None = None,
+        level: str | None = None,
+        tidy: bool = False,
+        as_polars: bool = False,
+        held: _Held | None = None,
     ) -> pd.DataFrame | pl.DataFrame:
         """
         This method fetches the daily time series of one or several entities.
@@ -911,20 +1025,37 @@ class GIE(BaseClient):
                 ``facility``.
             tidy (bool): Return the tidy long shape.
             as_polars (bool): Return polars.
+            held (_Held | None): What the file to update holds; each entity
+                then has a ``start`` of its own.
 
         Returns:
             pd.DataFrame | pl.DataFrame: The series.
         """
         spec = DATASETS[key]
         first, last = _day_bounds(start, end)
-        dates = _date_params(first, last, ("from", "to"))
         records: list[dict[str, Any]] = []
+        unread: list[str] = []
         for target in self._targets(
             spec.platform, region, country, company, facility, level
         ):
-            rows = self._pages(spec.platform, "", [*target.params(), *dates])
-            records.extend(_report_records(rows, target, first, last))
+            if held is not None:
+                first, last = _day_bounds(held.start(target).date(), end)
+            rows, complete = self._days(spec, target, first, last, held)
+            records.extend(rows)
             _log.debug("%s %s: %d records", key, target.label(), len(rows))
+            if held is not None and not complete and target not in held.stored:
+                unread.append(target.label())
+        if held is not None and unread:
+            _log.warning(
+                "%s: no value on the newest %d gas days for %s, which the file does "
+                "not hold; older days were not read. If there may be some, run once "
+                "with start='%s', or with --lookback-days %d on the command line.",
+                key,
+                _PAGE_SIZE,
+                ", ".join(unread),
+                f"{held.first:%Y-%m-%d}",
+                (held.last - held.first).days,
+            )
         frame = _series_frame(records, spec)
         _log.info("%s: fetched %d rows", key, len(frame))
         if tidy:
@@ -991,12 +1122,18 @@ class GIE(BaseClient):
         company is looked up in :meth:`facilities`. ``level="company"`` or
         ``level="facility"`` fetches every company or facility of the given
         countries (all countries when none), ``level="country"`` every
-        country. A ``country`` given but empty (``[]``) is an error, not the
-        EU aggregate.
+        country. ``facility`` with ``level="company"`` or ``level="country"``
+        is an error. A ``country`` given but empty (``[]``) is one too, not
+        the EU aggregate.
+
+        The United Kingdom has two codes: ``GB`` holds the data up to 30
+        December 2020 (EU) and ``GB*`` those from 31 December 2020 (non-EU).
+        Ask for ``["GB", "GB*"]`` to get both.
 
         Both date bounds are inclusive periods: ``2024``, ``2024-Q2``,
         ``2024-06`` or a day; no ``start`` means from the first report
-        (2011 at the earliest). Paging is handled for you.
+        (2011 at the earliest). A day that can be read in two ways
+        (``01/11/2026``) is refused. Paging is handled for you.
 
         Args:
             country (str | Iterable[str] | None): Country code(s), e.g.
@@ -1083,6 +1220,8 @@ class GIE(BaseClient):
         ("additional information") aggregate, which holds Spain's virtual
         balancing LNG tank (TVB): commercial data, whereas the individual
         Spanish terminals report physical data, so the two need not add up.
+        The United Kingdom is ``GB`` up to 30 December 2020 and ``GB*`` from
+        the day after, as in :meth:`storage`.
 
         Args:
             country (str | Iterable[str] | None): Country code(s).
@@ -1502,29 +1641,58 @@ class GIE(BaseClient):
         path: str | Path,
         dataset: str,
         lookback_days: int = 30,
+        *,
+        allow_schema_change: bool = False,
         **kwargs: Any,
     ) -> pd.DataFrame:
         """
         This method incrementally updates a long CSV of storage or LNG series.
 
-        On the first run the full extract is written. Later runs re-fetch only
-        from ``lookback_days`` before the last stored gas day (operators turn
-        estimates into confirmed values and correct recent days), then upsert
-        on gas day and entity: new rows are appended and changed values
-        overwrite stale ones; stored history is kept. The update is wrapkit's
-        ``update_frame``: the file is sorted by entity (and variable), then
-        gas day, and has the same bytes on every run. Use the same dataset and
-        options on every run: a stored file with other columns (the tidy shape
-        against the wide one, for example) raises
-        ``wrapkit.incremental.SchemaChangeError``.
+        On the first run the full extract is written. Later runs re-fetch each
+        country, company or facility from ``lookback_days`` before its own last
+        gas day with a value (operators turn estimates into confirmed values
+        and correct recent days), then upsert on gas day and entity: new rows
+        are appended and changed values overwrite stale ones; stored history
+        is kept. So several calls can keep one file, and an operator that was
+        silent for months has the days it delivers late filled in. An entity
+        that is new to the file, added to the call or to GIE's listing, is
+        fetched from the file's first gas day. So is the code to which GIE
+        moves the history of a facility that changes operator: the file then
+        holds those days under the old code and the new one. No update goes
+        back further than the file's first gas day without an explicit
+        ``start``.
+
+        A plant that has closed or never reports costs one request a run, as
+        any other. If GIE answers with 300 days or more without a value, older
+        days are not read; a warning in the log names the plants that a tidy
+        file does not hold. (If all plants of a tidy file have been silent for
+        that long, each takes one more request for every 300 days since the
+        file's last day.) Not found are days delivered more than
+        ``lookback_days`` late after later ones were stored: run once with
+        ``start`` to fill them.
+
+        The update is wrapkit's ``update_frame``: the file is sorted by entity
+        (and variable), then gas day, and has the same bytes on every run. Use
+        the same dataset and options on every run: a stored file of the other
+        shape or dataset raises ``wrapkit.incremental.SchemaChangeError``, and
+        so does a wide file once GIE has added a field to its records, unless
+        ``allow_schema_change`` is true.
+
+        ``GB`` ends on 30 December 2020; the later data of the United Kingdom
+        have the code ``GB*`` (see :meth:`storage`).
 
         Args:
             path (str | Path): CSV to create or update in place.
             dataset (str): ``storage`` or ``lng``.
             lookback_days (int): Days re-fetched before the last stored day.
+            allow_schema_change (bool): Go on when GIE's records and the wide
+                file differ in a field. An added one is stored for the days
+                fetched now and is empty before; one that is gone is empty in
+                new and corrected rows.
             **kwargs (Any): Further :meth:`get_data` arguments (``country``,
                 ``company``, ``facility``, ``region``, ``level``, ``tidy``).
-                An explicit ``start`` overrides the look-back.
+                An explicit ``start`` overrides the look-back, for every
+                entity.
 
         Returns:
             pd.DataFrame: The rows newly added or revised; empty when the file
@@ -1534,13 +1702,25 @@ class GIE(BaseClient):
         spec = _series_spec(dataset)
         tidy = bool(kwargs.get("tidy"))
         keys, values = self._key_value(spec, tidy=tidy)
-        options = dict(kwargs)
-        if "start" not in options and path.exists() and path.stat().st_size:
-            dates = pd.read_csv(path, usecols=["date"], dtype=str)["date"].dropna()
-            if not dates.empty:
-                last = pd.to_datetime(dates, format="ISO8601").max()
-                options["start"] = (last - pd.Timedelta(days=lookback_days)).date()
-        fresh = self.get_data(spec.key, **options)
+        _check_shape(path, spec, tidy=tidy)
+        held = None if "start" in kwargs else _held(path, spec, lookback_days)
+        if held is None:
+            fresh = self.get_data(spec.key, **kwargs)
+        else:
+            options: dict[str, Any] = {**kwargs, "as_polars": False}
+            fresh = cast("pd.DataFrame", self._series(spec.key, held=held, **options))
+        numbers = _numeric(values)
+        if not fresh.empty:
+            added, gone = _changed_fields(
+                path, fresh.columns, allow=allow_schema_change
+            )
+            if gone:
+                # Fetched rows replace stored ones whole: leave out those that did
+                # not change, which would lose what only the file has.
+                prior = read_existing(path, fresh, numbers)
+                fresh = select_new(fresh, prior, keys, values)
+            # A field new to the file counts as a change in the rows fetched.
+            values += added
         # Both shapes sort by entity (and variable) first, then by gas day.
         result = update_frame(
             path,
@@ -1548,7 +1728,8 @@ class GIE(BaseClient):
             keys,
             [*keys[1:], "date"],
             value_cols=values,
-            number_cols=_numeric(values),
+            number_cols=numbers,
+            allow_schema_change=True,  # checked above
         )
         if result.created:
             _log.info("Created %s with %d rows", path, result.rows)
@@ -1562,6 +1743,24 @@ class GIE(BaseClient):
                 result.rows,
             )
         return result.changes
+
+
+def _days_between(page: Sequence[pd.Timestamp], other: Sequence[pd.Timestamp]) -> bool:
+    """
+    This function tells whether days are left out between two pages.
+
+    Args:
+        page (Sequence[pd.Timestamp]): The gas days of a page.
+        other (Sequence[pd.Timestamp]): Those of the next one.
+
+    Returns:
+        bool: ``True`` if both hold days and more than one day lies between
+        them, in either order.
+    """
+    if not page or not other:
+        return False
+    gap = max(min(page) - max(other), min(other) - max(page))
+    return bool(gap > pd.Timedelta(days=1))
 
 
 def _platform_name(platform: str) -> str:

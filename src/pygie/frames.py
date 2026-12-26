@@ -31,6 +31,9 @@ _ENTITY = ("region", "country", "company", "facility")
 _LEAD = ("date", *_ENTITY, "name", "facility_type", "status")
 _TRAIL = ("info", "updated_at")
 
+# Columns of the tidy shape.
+_TIDY = ("date", *_ENTITY, "name", "variable", "value", "unit")
+
 # Source fields dropped from the time series: ``code`` repeats the entity,
 # ``url`` is the web path and ``children`` only appears in the tree view.
 _DROPPED = frozenset({"code", "url", "children", "gas_day_start", "type"})

@@ -165,6 +165,57 @@ def test_cli_update_csv(cli: Any, fake: FakeGIE) -> None:
     assert series_queries(fake)[-1]["from"] == "2024-01-09"
 
 
+def test_cli_start_holds_until_the_file_has_rows(cli: Any, fake: FakeGIE) -> None:
+    """This function checks that --start is used for a file that has a header only."""
+    command = ["update-csv", "es.csv", "storage", "--country", "ES", "--start"]
+    fire.Fire(cli, command=[*command, "2025"])
+    assert (Path("outputs") / "es.csv").read_text("utf-8").count("\n") == 1
+    fire.Fire(cli, command=[*command, "2024-01-05"])
+    assert series_queries(fake)[-1]["from"] == "2024-01-05"
+
+
+def test_cli_goes_on_after_gie_adds_a_field(
+    cli: Any, fake: FakeGIE, monkeypatch: pytest.MonkeyPatch, capsys: Any
+) -> None:
+    """This function checks that the option which the error names works as it is written there."""
+    command = ["pygie-client", "update-csv", "es.csv", "storage", "--country", "ES"]
+    monkeypatch.setattr(sys, "argv", command)
+    cli_module.main()
+    fake.added = {"strategicStock": "1.5000"}
+    with pytest.raises(SystemExit):
+        cli_module.main()
+    assert "(--allow-schema-change on the command line)" in capsys.readouterr().err
+    for flag in ("--allow-schema-change", "--allow_schema_change=True"):
+        fake.added |= {f"field{len(flag)}": "2.0"}
+        monkeypatch.setattr(sys, "argv", [*command, flag])
+        cli_module.main()
+        assert "Wrote 12 new/revised rows" in capsys.readouterr().out
+    header = (Path("outputs") / "es.csv").read_text("utf-8").splitlines()[0]
+    assert header.endswith("strategic_stock,field21,field26")
+
+
+@pytest.mark.parametrize(
+    ("typed", "first", "last"),
+    [
+        ("2024.10", "2024-10-01", "2024-10-31"),
+        ("2024.06", "2024-06-01", "2024-06-30"),
+        ("2024", "2024-01-01", "2024-12-31"),
+    ],
+)
+def test_cli_dates_are_read_as_typed(
+    cli: Any, fake: FakeGIE, typed: str, first: str, last: str
+) -> None:
+    """This function checks that a month such as 2024.10 is not read as the number 2024.1, January."""
+    fire.Fire(cli, command=["storage", "--country", "ES", "--end", typed])
+    assert series_queries(fake)[-1]["to"] == last
+    fire.Fire(
+        cli, command=["update-csv", "e.csv", "lng", "--region", "eu", "--start", typed]
+    )
+    assert series_queries(fake)[-1]["from"] == first
+    with pytest.raises(ValueError, match="more than one way"):
+        fire.Fire(cli, command=["umm", "--start", "01/11/2026"])
+
+
 def test_split() -> None:
     """This function checks that multi-value CLI arguments split on semicolons."""
     assert cli_module._split(None) is None

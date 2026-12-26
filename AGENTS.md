@@ -30,6 +30,9 @@ Layout:
     of a request (`_Target`).
   - `frames.py`: series, report, unavailability and UMM frames, the tidy
     shape and the company listing.
+  - `incremental.py`: what a stored CSV holds of each entity (`_Held`), from
+    which gas day an update asks for it, when it may stop paging, and the
+    checks of the stored columns.
 - `tests/`: network-mocked pytest suite on hand-made fixtures, one
   `test_<module>.py` per module, plus `test_live.py` (one test marked
   `live`). `fakes.py` holds the fake API and the fixtures; `conftest.py` the
@@ -54,9 +57,10 @@ What stays here: the dataset registry (`DATASETS`: platform, path, measure
 units), the key handling (environment variables, the `x-key` header, the
 missing-key error), paging over `last_page`, resolving which entities a call
 asks for (`_targets`: aggregates, countries, the listing look-ups and the
-`level=` expansion), flattening GIE's records (nested arrays, entity blocks,
-UMMs), the tidy mapping (`_to_tidy`), GIE's error messages (including the
-HTTP 200 "access denied" answer) and the CLI commands.
+`level=` expansion), the look-back per entity (`_Held`; wrapkit's
+`update_frame` then merges and writes), flattening GIE's records (nested
+arrays, entity blocks, UMMs), the tidy mapping (`_to_tidy`), GIE's error
+messages (including the HTTP 200 "access denied" answer) and the CLI commands.
 
 ## Setup
 
