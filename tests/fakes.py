@@ -16,6 +16,7 @@ from __future__ import annotations  # For postponed evaluation of annotations
 
 import json  # For the canned response bodies
 import math  # For the page count
+from collections.abc import Callable  # For the hook between two pages
 from typing import Any, cast  # For type hints and casts
 
 import pandas as pd  # For the synthetic dates
@@ -221,6 +222,16 @@ def lng_record(
     return record
 
 
+def without_data(record: dict[str, Any]) -> dict[str, Any]:
+    """This function returns a report as GIE gives it for a day without data: status N and "-" for each number."""
+    labels = {"name", "code", "url", "updatedAt", "gasDayStart", "type", "info"}
+    empty = {
+        k: v if k in labels else dict.fromkeys(v, "-") if isinstance(v, dict) else "-"
+        for k, v in record.items()
+    }
+    return empty | {"status": "N"}
+
+
 def facility_kinds() -> dict[str, str]:
     """This function maps each facility EIC to its type, from the listings."""
     return {
@@ -367,6 +378,12 @@ class FakeGIE:
         self.revised: dict[tuple[str, str], str] = {}  # (code, day) -> gasInStorage
         self.confirmed: set[tuple[str, str]] = set()  # (code, day) now status C
         self.kinds = facility_kinds()
+        self.days = DAYS  # the gas days published so far
+        self.no_data: dict[str, set[str]] = {}  # code -> days with status N and "-"
+        self.left_out: dict[str, set[str]] = {}  # code -> days without a record
+        self.added: dict[str, str] = {}  # fields that every record has besides
+        # Called with the number of the page before each page of a series.
+        self.before_page: Callable[[int], object] = lambda page: None
 
     def request(self, platform: str, path: str = "", params: Any = ()) -> Any:
         """This method answers one request like the API would."""
@@ -383,6 +400,7 @@ class FakeGIE:
             return envelope(rows, query, "Unavailability Reports")
         if platform == "iip":
             return envelope(self.umm, query, "UMM")
+        self.before_page(int(query.get("page", "1")))
         return envelope(self._series(platform, query), query, "storage")
 
     def _series(self, platform: str, query: dict[str, str]) -> list[dict[str, Any]]:
@@ -396,8 +414,10 @@ class FakeGIE:
         kind = self.kinds.get(query["facility"]) if "facility" in query else None
         build = storage_record if platform == "agsi" else lng_record
         rows = []
-        for i, day in enumerate(DAYS):
+        for i, day in enumerate(self.days):
             text = f"{day:%Y-%m-%d}"
+            if text in self.left_out.get(code, ()):
+                continue
             if not self.ignore_dates and (
                 ("from" in query and text < query["from"])
                 or ("to" in query and text > query["to"])
@@ -408,7 +428,9 @@ class FakeGIE:
                 row["gasInStorage"] = self.revised[code, text]
             if (code, text) in self.confirmed:
                 row["status"] = "C"
-            rows.append(row)
+            if text in self.no_data.get(code, ()):
+                row = without_data(row)
+            rows.append(row | self.added)
         return rows[::-1]
 
 

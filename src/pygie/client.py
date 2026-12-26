@@ -560,6 +560,48 @@ class GIE(BaseClient):
             raise RuntimeError(msg)
         return payload
 
+    def _page(
+        self, platform: str, path: str, params: Sequence[tuple[str, str]], page: int
+    ) -> tuple[list[dict[str, Any]], int]:
+        """
+        This method fetches one page of a query.
+
+        Args:
+            platform (str): ``agsi``, ``alsi`` or ``iip``.
+            path (str): Path below the API root.
+            params (Sequence[tuple[str, str]]): Query parameters without
+                ``page`` and ``size``.
+            page (int): The page, from 1.
+
+        Returns:
+            tuple[list[dict[str, Any]], int]: The page's ``data`` records and
+            the number of the last page.
+
+        Raises:
+            RuntimeError: If the answer is not a data envelope.
+        """
+        payload = self._request(
+            platform,
+            path,
+            [*params, ("page", str(page)), ("size", str(_PAGE_SIZE))],
+        )
+        data = payload.get("data") if isinstance(payload, dict) else None
+        if not isinstance(data, list):
+            text = self._mask(str(payload))[:200]
+            msg = f"Unexpected answer from {platform}/api/{path}: {text}"
+            raise RuntimeError(msg)  # ruff: ignore[type-check-without-type-error] - a bad payload, not a bad argument
+        records = [r for r in data if isinstance(r, dict)]
+        last = _as_int(payload.get("last_page"))
+        _log.debug(
+            "%s/api/%s: page %d of %d (%d records)",
+            platform,
+            path,
+            page,
+            last,
+            len(records),
+        )
+        return records, last
+
     def _pages(
         self, platform: str, path: str, params: Sequence[tuple[str, str]]
     ) -> list[dict[str, Any]]:
@@ -574,33 +616,12 @@ class GIE(BaseClient):
 
         Returns:
             list[dict[str, Any]]: The records of all pages, in API order.
-
-        Raises:
-            RuntimeError: If an answer is not a data envelope.
         """
         records: list[dict[str, Any]] = []
         for page in range(1, _MAX_PAGES + 1):
-            payload = self._request(
-                platform,
-                path,
-                [*params, ("page", str(page)), ("size", str(_PAGE_SIZE))],
-            )
-            data = payload.get("data") if isinstance(payload, dict) else None
-            if not isinstance(data, list):
-                text = self._mask(str(payload))[:200]
-                msg = f"Unexpected answer from {platform}/api/{path}: {text}"
-                raise RuntimeError(msg)  # ruff: ignore[type-check-without-type-error] - a bad payload, not a bad argument
-            records.extend(r for r in data if isinstance(r, dict))
-            last = _as_int(payload.get("last_page"))
-            _log.debug(
-                "%s/api/%s: page %d of %d (%d records so far)",
-                platform,
-                path,
-                page,
-                last,
-                len(records),
-            )
-            if page >= last or not data:
+            rows, last = self._page(platform, path, params, page)
+            records.extend(rows)
+            if page >= last or not rows:
                 return records
         _log.warning("Stopped after %d pages of %s/api/%s", _MAX_PAGES, platform, path)
         return records
@@ -907,6 +928,49 @@ class GIE(BaseClient):
     # ------------------------------------------------------------------ #
     # Time series
     # ------------------------------------------------------------------ #
+    def _days(
+        self,
+        spec: Dataset,
+        target: _Target,
+        first: pd.Timestamp | None,
+        last: pd.Timestamp | None,
+    ) -> list[dict[str, Any]]:
+        """
+        This method fetches the daily records of one entity, each gas day once.
+
+        GIE numbers the pages from the newest day on. A day published while
+        the pages are read moves every row down, so the last day of a page
+        comes again on the next one: the record read first is kept. A day
+        taken out moves the rows up, and one of them would be missed: a page
+        that does not begin where the one before ended has that one read again.
+
+        Args:
+            spec (Dataset): ``storage`` or ``lng``.
+            target (_Target): The entity.
+            first (pd.Timestamp | None): First gas day.
+            last (pd.Timestamp | None): Last gas day.
+
+        Returns:
+            list[dict[str, Any]]: The records, as :func:`_report_records` gives
+            them.
+        """
+        params = [*target.params(), *_date_params(first, last, ("from", "to"))]
+        records: dict[pd.Timestamp, dict[str, Any]] = {}
+        before: list[pd.Timestamp] = []
+        for page in range(1, _MAX_PAGES + 1):
+            rows, pages = self._page(spec.platform, "", params, page)
+            found = _report_records(rows, target, first, last)
+            days = [r["date"] for r in found]
+            if before and (not rows or _days_between(before, days)):
+                again, _ = self._page(spec.platform, "", params, page - 1)
+                found += _report_records(again, target, first, last)
+            for record in found:
+                records.setdefault(record["date"], record)
+            if page >= pages or not rows:
+                break
+            before = days
+        return list(records.values())
+
     def _series(
         self,
         key: str,
@@ -942,13 +1006,12 @@ class GIE(BaseClient):
         """
         spec = DATASETS[key]
         first, last = _day_bounds(start, end)
-        dates = _date_params(first, last, ("from", "to"))
         records: list[dict[str, Any]] = []
         for target in self._targets(
             spec.platform, region, country, company, facility, level
         ):
-            rows = self._pages(spec.platform, "", [*target.params(), *dates])
-            records.extend(_report_records(rows, target, first, last))
+            rows = self._days(spec, target, first, last)
+            records.extend(rows)
             _log.debug("%s %s: %d records", key, target.label(), len(rows))
         frame = _series_frame(records, spec)
         _log.info("%s: fetched %d rows", key, len(frame))
@@ -1588,6 +1651,24 @@ class GIE(BaseClient):
                 result.rows,
             )
         return result.changes
+
+
+def _days_between(page: Sequence[pd.Timestamp], other: Sequence[pd.Timestamp]) -> bool:
+    """
+    This function tells whether days are left out between two pages.
+
+    Args:
+        page (Sequence[pd.Timestamp]): The gas days of a page.
+        other (Sequence[pd.Timestamp]): Those of the next one.
+
+    Returns:
+        bool: ``True`` if both hold days and more than one day lies between
+        them, in either order.
+    """
+    if not page or not other:
+        return False
+    gap = max(min(page) - max(other), min(other) - max(page))
+    return bool(gap > pd.Timedelta(days=1))
 
 
 def _platform_name(platform: str) -> str:

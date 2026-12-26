@@ -506,6 +506,55 @@ def test_pages_reject_bad_envelope_and_cap(
     assert "Stopped after 3 pages" in caplog.text
 
 
+def test_a_day_published_while_paging_comes_once(
+    client: GIE, fake: FakeGIE, tmp_path: Path
+) -> None:
+    """This function checks that a new gas day, which moves every row down a page, repeats no day and loses none."""
+    days = pd.date_range("2022-01-01", periods=901)
+
+    def publish(page: int) -> None:
+        fake.days = days[:-1] if page == 1 else days
+
+    fake.before_page = publish
+    path = client.to_csv(tmp_path / "es.csv", "storage", country="ES")
+    # All days but the new one, which was not there when its page was read.
+    assert list(pd.read_csv(path)["date"]) == [f"{d:%Y-%m-%d}" for d in days[:-1]]
+    tidy = client.lng("ES", tidy=True)
+    assert list(tidy.loc[tidy["variable"] == "send_out", "date"]) == list(days[:-1])
+    assert [q["page"] for q in series_queries(fake)] == ["1", "2", "3", "4"] * 2
+
+
+@pytest.mark.parametrize(
+    ("length", "page", "asked"),
+    [(901, 2, "1213"), (901, 4, "12343"), (900, 3, "1232")],
+)
+def test_a_day_taken_out_while_paging_loses_no_other(
+    client: GIE, fake: FakeGIE, length: int, page: int, asked: str
+) -> None:
+    """This function checks that a day that moves up to a page already read is fetched from there."""
+    days = pd.date_range("2022-01-01", periods=length)
+    fake.days = days
+
+    def take_out(number: int) -> None:
+        if number == page:
+            fake.left_out["ES"] = {f"{days[-1]:%Y-%m-%d}"}
+
+    fake.before_page = take_out
+    assert list(client.storage("ES")["date"]) == list(days)
+    # The page before the one that begins too late is read again.
+    assert "".join(q["page"] for q in series_queries(fake)) == asked
+
+
+def test_missing_days_inside_a_page_cost_no_request(
+    client: GIE, fake: FakeGIE
+) -> None:
+    """This function checks that days GIE does not have are no reason to read a page again."""
+    fake.days = pd.date_range("2022-01-01", periods=900)
+    fake.left_out["ES"] = {"2022-03-01", "2022-03-02", "2023-11-05"}
+    assert len(client.storage("ES")) == 897
+    assert len(fake.calls) == 3
+
+
 # --------------------------------------------------------------------------- #
 # Listings
 # --------------------------------------------------------------------------- #
