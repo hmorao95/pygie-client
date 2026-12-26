@@ -786,6 +786,13 @@ class GIE(BaseClient):
                 msg = "region selects an aggregate; drop country, company, facility and level."
                 raise ValueError(msg)
             return [_Target(region=aggregate)]
+        if facility and depth in {"country", "company"}:
+            msg = (
+                f"facility selects one facility, but level='{depth}' asks for every "
+                f"{depth}: leave level out for that facility, or give its "
+                f"{depth} instead of facility."
+            )
+            raise ValueError(msg)
         if depth is not None:
             return self._expand(platform, depth, countries, company, facility)
         if facility or company:
@@ -1009,8 +1016,9 @@ class GIE(BaseClient):
         company is looked up in :meth:`facilities`. ``level="company"`` or
         ``level="facility"`` fetches every company or facility of the given
         countries (all countries when none), ``level="country"`` every
-        country. A ``country`` given but empty (``[]``) is an error, not the
-        EU aggregate.
+        country. ``facility`` with ``level="company"`` or ``level="country"``
+        is an error. A ``country`` given but empty (``[]``) is one too, not
+        the EU aggregate.
 
         Both date bounds are inclusive periods: ``2024``, ``2024-Q2``,
         ``2024-06`` or a day; no ``start`` means from the first report

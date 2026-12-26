@@ -689,6 +689,21 @@ def test_storage_argument_errors(client: GIE) -> None:
         client.storage("ES", company="X", level="company")
 
 
+@pytest.mark.parametrize("level", ["company", "country"])
+def test_facility_with_a_coarser_level_is_refused(
+    client: GIE, fake: FakeGIE, level: str
+) -> None:
+    """This function checks that facility= is not dropped with level= company or country, which gave every one of them."""
+    with pytest.raises(ValueError, match=f"level='{level}' .* leave level out"):
+        client.storage(facility=FR_B, level=level)
+    with pytest.raises(ValueError, match="facility selects one facility"):
+        client.lng("ES", ES_LNG, BCN, level=level)
+    assert fake.calls == []
+    # The two ways out that the message names.
+    assert set(client.storage(facility=FR_B)["facility"]) == {FR_B}
+    assert set(client.storage("FR", FR)["company"]) == {FR}
+
+
 def test_dates_are_also_filtered_locally(client: GIE, fake: FakeGIE) -> None:
     """This function checks that the client keeps only the asked days even if the API ignores from/to."""
     fake.ignore_dates = True
