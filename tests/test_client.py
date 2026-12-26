@@ -19,6 +19,7 @@ import pygie  # For the package-level rate limit
 from fakes import (
     BCN,  # For the Barcelona fixture terminal code
     CTG,  # For the Cartagena fixture terminal code
+    DAYS,  # For the gas days of the fake
     ES,  # For the Spanish fixture company code
     ES_GROUP,  # For a Spanish fixture facility code
     ES_LNG,  # For the Spanish LNG fixture company code
@@ -29,6 +30,7 @@ from fakes import (
     FR_B,  # For another French facility code
     MUG,  # For the Mugardos fixture terminal code
     PT,  # For the Portuguese fixture company code
+    CannedAdapter,  # For answers below a real session
     FakeGIE,  # For the fake API client
     FakeResponse,  # For canned responses
     FakeSession,  # For the fake session
@@ -36,6 +38,7 @@ from fakes import (
     limited,  # For a rate-limited answer
     series_queries,  # For the series requests made
     session_client,  # For a client on a fake session
+    storage_record,  # For one day of storage data
 )
 from pygie import GIE, KEY_ENV  # For the client and the key variable
 from pygie import client as client_module  # For the module's private helpers
@@ -210,6 +213,50 @@ def test_errors_never_quote_the_key() -> None:
     assert "HTTP 404" in messages[2]
     assert "other than JSON" in messages[3]
     assert "request to alsi/api failed" in messages[4]
+
+
+def test_errors_never_quote_part_of_the_key() -> None:
+    """This function checks that the key is masked before an answer is cut, in every message that quotes one."""
+    text = "x" * 285 + FAKE_KEY
+    page = "x" * 190 + FAKE_KEY
+    session = FakeSession(
+        FakeResponse(200, {"error": text}),
+        FakeResponse(403, None, page),
+        FakeResponse(403, [page]),
+        FakeResponse(200, None, page),
+        FakeResponse(200, [page]),
+        FakeResponse(200, page),
+    )
+    gie = session_client(session, max_retries=0)
+    calls = [lambda: gie.storage("ES")] * 5 + [gie.companies]
+    for call in calls:
+        with pytest.raises(RuntimeError) as excinfo:
+            call()
+        assert FAKE_KEY[:6] not in str(excinfo.value)
+    assert not session.responses
+
+
+def test_snapshot_replays_without_a_key(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """This function checks that a recorded answer can be replayed without a key, which the snapshot does not hold."""
+    body = {"last_page": 1, "data": [storage_record("ES", DAYS[0], 0, None)]}
+    monkeypatch.setenv("WRAPKIT_SNAPSHOT_DIR", str(tmp_path / "answers"))
+    monkeypatch.setenv("WRAPKIT_SNAPSHOT", "record")
+    with caplog.at_level(logging.DEBUG, logger="pygie"), GIE(FAKE_KEY) as gie:
+        gie.session.mount("https://", CannedAdapter(body))
+        recorded = gie.storage("ES", start="2024")
+    monkeypatch.setenv("WRAPKIT_SNAPSHOT", "replay")
+    replayed = GIE().storage("ES", start="2024")
+    pd.testing.assert_frame_equal(replayed, recorded)
+    assert len(replayed) == 1
+    files = [p for p in tmp_path.rglob("*") if p.is_file()]
+    assert files
+    assert not [p for p in files if FAKE_KEY.encode() in p.read_bytes()]
+    assert FAKE_KEY not in caplog.text
+    monkeypatch.setenv("WRAPKIT_SNAPSHOT", "record")
+    with pytest.raises(ValueError, match="No GIE API key"):
+        GIE().storage("ES", start="2024")
 
 
 def test_http_error_shapes() -> None:

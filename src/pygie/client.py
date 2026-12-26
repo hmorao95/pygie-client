@@ -107,7 +107,12 @@ from pygie.queries import (
 if TYPE_CHECKING:
     # Imported only for type checking; these names are used purely in annotations.
     import datetime as dt  # For date types
-    from collections.abc import Iterable, Mapping, Sequence  # For argument types
+    from collections.abc import (
+        Callable,  # For the masking argument
+        Iterable,  # For the filter values
+        Mapping,  # For decoded answers
+        Sequence,  # For the query parameters
+    )
 
     import polars as pl  # For the polars return type
     import requests  # For the response type
@@ -222,12 +227,14 @@ def _block_wait(resp: requests.Response) -> float | None:
     return _BLOCK_SECONDS if seconds is None else seconds
 
 
-def _error_text(resp: requests.Response) -> str:
+def _error_text(resp: requests.Response, mask: Callable[[str], str] = str) -> str:
     """
     This function extracts a short message from a failed HTTP answer.
 
     Args:
         resp (requests.Response): The failed answer.
+        mask (Callable[[str], str]): Hides the key; applied before the text is
+            cut, so that no part of a key is left at the end.
 
     Returns:
         str: The message.
@@ -235,30 +242,35 @@ def _error_text(resp: requests.Response) -> str:
     try:
         body = resp.json()
     except ValueError:
-        return resp.text.strip()[:200] or resp.reason or "no details"
+        return mask(resp.text.strip())[:200] or resp.reason or "no details"
     if isinstance(body, dict) and (body.get("message") or body.get("error")):
-        return _payload_error(body)
-    return str(body)[:200]
+        return _payload_error(body, mask)
+    return mask(str(body))[:200]
 
 
-def _http_error(resp: requests.Response, label: str) -> str:
+def _http_error(
+    resp: requests.Response, label: str, mask: Callable[[str], str] = str
+) -> str:
     """
     This function returns the message of the error raised for an HTTP error answer.
 
-    The answer may echo the key: mask the message (``GIE._mask``) before
-    raising it.
+    The answer may echo the key, which ``mask`` (``GIE._mask``) hides.
 
     Args:
         resp (requests.Response): The failed answer.
         label (str): Secret-free name of the request.
+        mask (Callable[[str], str]): Hides the key in the answer's text.
 
     Returns:
         str: ``GIE API error (HTTP <status>) for <label>: <detail>``.
     """
-    return f"GIE API error (HTTP {resp.status_code}) for {label}: {_error_text(resp)}"
+    text = _error_text(resp, mask)
+    return f"GIE API error (HTTP {resp.status_code}) for {label}: {text}"
 
 
-def _payload_error(payload: Mapping[str, Any]) -> str:
+def _payload_error(
+    payload: Mapping[str, Any], mask: Callable[[str], str] = str
+) -> str:
     """
     This function describes the error of an API answer.
 
@@ -267,12 +279,13 @@ def _payload_error(payload: Mapping[str, Any]) -> str:
 
     Args:
         payload (Mapping[str, Any]): The decoded answer.
+        mask (Callable[[str], str]): Hides the key in the answer's text.
 
     Returns:
         str: ``<error>: <message>``, with a hint when the key is the problem.
     """
     parts = [str(payload[k]) for k in ("error", "message") if payload.get(k)]
-    text = ": ".join(dict.fromkeys(parts))[:300]
+    text = mask(": ".join(dict.fromkeys(parts)))[:300]
     if "key" in text.lower():
         text += f" (check {KEY_ENV}; register for a free key at {_REGISTER_URL})"
     return text
@@ -380,19 +393,21 @@ class GIE(BaseClient):
         """
         This method returns the API key, or explains how to set one.
 
+        A client that replays a snapshot sends no request and needs no key.
+
         Returns:
             str: The key.
 
         Raises:
             ValueError: If no key is configured.
         """
-        if self._api_key is None:
+        if self._api_key is None and not self._replaying:
             msg = (
                 f"No GIE API key: pass api_key=... or set the {KEY_ENV} "
                 f"environment variable. Register for a free key at {_REGISTER_URL}."
             )
             raise ValueError(msg)
-        return self._api_key
+        return self._require_key()
 
     @override
     def _retry_policy(self) -> RetryPolicy:
@@ -484,7 +499,7 @@ class GIE(BaseClient):
             RuntimeError: If the API answers with an HTTP error.
         """
         if resp.status_code >= 400:  # ruff: ignore[magic-value-comparison] - HTTP error statuses
-            raise RuntimeError(self._mask(_http_error(resp, label)))
+            raise RuntimeError(_http_error(resp, label, self._mask))
 
     @override
     def _decode_json(self, resp: requests.Response, label: str) -> Any:
@@ -504,9 +519,9 @@ class GIE(BaseClient):
         try:
             return resp.json()
         except ValueError:
-            msg = self._mask(
+            msg = (
                 f"GIE API answered {label} with something other than JSON: "
-                f"{resp.text.strip()[:200]}"
+                f"{self._mask(resp.text.strip())[:200]}"
             )
             raise RuntimeError(msg) from None
 
@@ -541,7 +556,7 @@ class GIE(BaseClient):
         resp = self._send("GET", url, params=list(params), label=label)
         payload = self._decode_json(resp, label)
         if isinstance(payload, dict) and payload.get("error"):
-            msg = self._mask(f"GIE API error for {label}: {_payload_error(payload)}")
+            msg = f"GIE API error for {label}: {_payload_error(payload, self._mask)}"
             raise RuntimeError(msg)
         return payload
 
@@ -572,7 +587,8 @@ class GIE(BaseClient):
             )
             data = payload.get("data") if isinstance(payload, dict) else None
             if not isinstance(data, list):
-                msg = f"Unexpected answer from {platform}/api/{path}: {str(payload)[:200]}"
+                text = self._mask(str(payload))[:200]
+                msg = f"Unexpected answer from {platform}/api/{path}: {text}"
                 raise RuntimeError(msg)  # ruff: ignore[type-check-without-type-error] - a bad payload, not a bad argument
             records.extend(r for r in data if isinstance(r, dict))
             last = _as_int(payload.get("last_page"))
@@ -624,6 +640,8 @@ class GIE(BaseClient):
         """
         if platform not in self._listings:
             payload = self._request(platform, "about", [("show", "listing")])
+            if isinstance(payload, str):
+                payload = self._mask(payload)  # quoted in the error it causes
             self._listings[platform] = _listing_companies(payload)
         return self._listings[platform]
 

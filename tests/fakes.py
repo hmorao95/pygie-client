@@ -20,7 +20,8 @@ from typing import Any, cast  # For type hints and casts
 
 import pandas as pd  # For the synthetic dates
 import pytest  # For the monkeypatch type
-import requests  # For the session type in casts
+import requests  # For the session type in casts and the canned answers
+from requests.adapters import BaseAdapter  # For answers below a real session
 
 from pygie import GIE  # For the client the fakes build
 
@@ -451,6 +452,28 @@ class FakeSession:
         if isinstance(answer, Exception):
             raise answer
         return answer
+
+
+class CannedAdapter(BaseAdapter):
+    """This class answers every request of a real ``requests.Session`` with one JSON body."""
+
+    def __init__(self, body: Any) -> None:
+        """This method sets up the fake."""
+        super().__init__()
+        self.body = body
+
+    def send(self, request: requests.PreparedRequest, *_: Any, **__: Any) -> Any:
+        """This method returns the answer; nothing is sent."""
+        answer = requests.Response()
+        answer.status_code = 200
+        answer.url = str(request.url)
+        answer.request = request
+        answer.headers["Content-Type"] = "application/json"
+        answer._content = json.dumps(self.body).encode()
+        return answer
+
+    def close(self) -> None:
+        """This method has nothing to close."""
 
 
 def session_client(
