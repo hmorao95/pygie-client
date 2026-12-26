@@ -165,6 +165,28 @@ def test_cli_update_csv(cli: Any, fake: FakeGIE) -> None:
     assert series_queries(fake)[-1]["from"] == "2024-01-09"
 
 
+@pytest.mark.parametrize(
+    ("typed", "first", "last"),
+    [
+        ("2024.10", "2024-10-01", "2024-10-31"),
+        ("2024.06", "2024-06-01", "2024-06-30"),
+        ("2024", "2024-01-01", "2024-12-31"),
+    ],
+)
+def test_cli_dates_are_read_as_typed(
+    cli: Any, fake: FakeGIE, typed: str, first: str, last: str
+) -> None:
+    """This function checks that a month such as 2024.10 is not read as the number 2024.1, January."""
+    fire.Fire(cli, command=["storage", "--country", "ES", "--end", typed])
+    assert series_queries(fake)[-1]["to"] == last
+    fire.Fire(
+        cli, command=["update-csv", "e.csv", "lng", "--region", "eu", "--start", typed]
+    )
+    assert series_queries(fake)[-1]["from"] == first
+    with pytest.raises(ValueError, match="more than one way"):
+        fire.Fire(cli, command=["umm", "--start", "01/11/2026"])
+
+
 def test_split() -> None:
     """This function checks that multi-value CLI arguments split on semicolons."""
     assert cli_module._split(None) is None

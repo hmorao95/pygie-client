@@ -46,8 +46,8 @@ _CLI_HANDLER_FLAG = "_pygie_cli_handler"
 _BOOL_FLAGS = ("tidy",)
 
 # CLI arguments kept as typed: python-fire would read an EIC such as
-# ``21X-BE-A-A0A0A-Y`` as an expression and ``ES,FR`` as a tuple. Several
-# values are separated by ``;``.
+# ``21X-BE-A-A0A0A-Y`` as an expression, ``ES,FR`` as a tuple and the month
+# ``2024.10`` as the number 2024.1. Several values are separated by ``;``.
 _RAW_TEXT_ARGS = (
     "dataset",
     "country",
@@ -67,6 +67,8 @@ _RAW_TEXT_ARGS = (
     "message",
     "report_type",
     "published",
+    "start",
+    "end",
 )
 
 
