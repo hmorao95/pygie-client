@@ -193,16 +193,19 @@ def test_error_payload_with_status_200() -> None:
 
 def test_errors_never_quote_the_key() -> None:
     """This function checks that an answer or exception that echoes the key is reported with it masked."""
+    refused = FakeResponse(403)
+    refused.reason = f"Forbidden for {FAKE_KEY}"
     session = FakeSession(
         FakeResponse(200, {"error": "denied", "message": f"bad key {FAKE_KEY}"}),
         FakeResponse(403, {"message": f"forbidden for {FAKE_KEY}"}),
         FakeResponse(404, None, f"<html>no {FAKE_KEY}</html>"),
         FakeResponse(200, None, f"oops {FAKE_KEY}"),
         requests.ConnectionError(f"refused, headers={{'x-key': '{FAKE_KEY}'}}"),
+        refused,
     )
     gie = session_client(session, max_retries=0)
     messages = []
-    for _ in range(5):
+    for _ in range(6):
         with pytest.raises(RuntimeError) as excinfo:
             gie._request("alsi", "", [("country", "ES")])
         messages.append(str(excinfo.value))
@@ -213,6 +216,7 @@ def test_errors_never_quote_the_key() -> None:
     assert "HTTP 404" in messages[2]
     assert "other than JSON" in messages[3]
     assert "request to alsi/api failed" in messages[4]
+    assert "Forbidden for" in messages[5]
 
 
 def test_errors_never_quote_part_of_the_key() -> None:

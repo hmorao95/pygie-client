@@ -29,10 +29,11 @@ and this project adheres to [Semantic Versioning](https://semver.org).
   once now, and a day that GIE takes out meanwhile makes no other one go
   missing.
 - `facility=` with `level="company"` or `level="country"` dropped the facility
-  without a message and returned every company or country. It now raises
-  `ValueError`.
+  without a message and returned every company or country, or the one also
+  named in the call. It now raises `ValueError`; leave out `facility=` to get
+  what such a call returned.
 - On the command line, `--start 2024.10` and `--end 2024.10` meant January 2024.
-  They now mean October, as in Python.
+  They now mean October, as in Python. `2024.1` is January, as before.
 - A day that can be read in two ways, such as `01/11/2026`, was read with the
   month first. It now raises `ValueError`, as does a day without a year of
   four digits (`30/11/26`, `1 Dec`) and the number `2024.1`. A day with one
@@ -45,6 +46,11 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ### Changed
 
+- When a facility changes operator, GIE keeps its history under a separate code.
+  Once GIE lists that code, `update_csv` adds its days since the file's first
+  gas day; it used to add the last 30 of the file at most. They stand next to
+  the same days stored under the old code, so begin a new file after such a
+  change.
 - A stored file of the other shape or dataset is refused before anything is
   fetched; it used to be after.
 - On the command line, `update-csv` also uses `--start` for a file that holds
@@ -76,7 +82,7 @@ if "status" in rows:
 days = rows.drop_duplicates([*entity, "date"]).groupby(entity)["date"]
 gaps = days.agg(["min", "max", "count"])
 gaps["missing"] = (gaps["max"] - gaps["min"]).dt.days + 1 - gaps["count"]
-print(gaps)
+print(gaps.to_string())
 ```
 
 A late first day or a missing one is not always a fault: GIE has no data for

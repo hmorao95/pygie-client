@@ -51,6 +51,8 @@ def test_day_bounds_reject_reversed_and_bad() -> None:
         "01/11/2026",
         "01.11.2026",
         "1-11-2026 12:00",
+        "Sun 01/11/2026",
+        "01 / 11 / 2026",
         "30/11/26",
         "1 Dec",
         "12:00",
@@ -63,6 +65,22 @@ def test_day_bounds_reject_two_readings(bound: Any) -> None:
         queries._day_bounds(bound, None)
     with pytest.raises(ValueError, match=r"end=.* more than one way.*2026-11-01"):
         queries._day_bounds(None, bound)
+
+
+@pytest.mark.parametrize(
+    ("given", "text"),
+    [
+        ("30/11/2026", "2026-11-30"),
+        ("11-30-2026", "2026-11-30"),
+        ("7. 7. 2026", "2026-07-07"),
+        ("30.11.2026 18:00", "2026-11-30 18:00"),
+        ("2026-11-30", "2026-11-30"),
+        ("11/2026", "11/2026"),
+    ],
+)
+def test_a_day_with_its_year_last_is_rewritten(given: str, text: str) -> None:
+    """This function checks that a day with one reading reaches the period parser in ISO form."""
+    assert queries._bound_text(given, "start") == text
 
 
 def test_day_bounds_today_is_included() -> None:

@@ -510,7 +510,7 @@ class GIE(BaseClient):
             RuntimeError: If the API answers with an HTTP error.
         """
         if resp.status_code >= 400:  # ruff: ignore[magic-value-comparison] - HTTP error statuses
-            raise RuntimeError(_http_error(resp, label, self._mask))
+            raise RuntimeError(self._mask(_http_error(resp, label, self._mask)))
 
     @override
     def _decode_json(self, resp: requests.Response, label: str) -> Any:
@@ -1127,8 +1127,8 @@ class GIE(BaseClient):
         the EU aggregate.
 
         The United Kingdom has two codes: ``GB`` holds the data up to 30
-        December 2020 (part of the EU aggregate) and ``GB*`` those from 31
-        December 2020 (non-EU). Ask for ``["GB", "GB*"]`` to get both.
+        December 2020 (EU) and ``GB*`` those from 31 December 2020 (non-EU).
+        Ask for ``["GB", "GB*"]`` to get both.
 
         Both date bounds are inclusive periods: ``2024``, ``2024-Q2``,
         ``2024-06`` or a day; no ``start`` means from the first report
@@ -1656,8 +1656,11 @@ class GIE(BaseClient):
         is kept. So several calls can keep one file, and an operator that was
         silent for months has the days it delivers late filled in. An entity
         that is new to the file, added to the call or to GIE's listing, is
-        fetched from the file's first gas day. No update goes back further
-        than that day without an explicit ``start``.
+        fetched from the file's first gas day. So is the code to which GIE
+        moves the history of a facility that changes operator: the file then
+        holds those days under the old code and the new one. No update goes
+        back further than the file's first gas day without an explicit
+        ``start``.
 
         A plant that has closed or never reports costs one request a run, as
         any other. If GIE answers with 300 days or more without a value, older

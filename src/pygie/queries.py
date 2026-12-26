@@ -24,7 +24,8 @@ if TYPE_CHECKING:
 
 # A day in figures with the year last. pandas reads the month first when it can:
 # 01/11/2026 is 11 January to it, and 30/11/2026 is 30 November.
-_YEAR_LAST = re.compile(r"(\d{1,2})[/. -](\d{1,2})[/. -]\d{4}(?!\d)")
+# Text may stand before it (Sun 01/11/2026) and blanks between the figures.
+_YEAR_LAST = re.compile(r"(?<![\d/.-])(\d{1,2})[\s/.-]+(\d{1,2})[\s/.-]+(\d{4})(?!\d)")
 _MONTHS = 12
 
 
@@ -100,10 +101,27 @@ def _unclear(text: str) -> bool:
         but not ``30/11/2026`` or ``11/11/2026``) and when no year of four
         digits is given (``01/11/26``, ``1 Dec``).
     """
-    if day := _YEAR_LAST.match(text):
+    if day := _YEAR_LAST.search(text):
         first, second = int(day[1]), int(day[2])
         return first != second and max(first, second) <= _MONTHS
     return bool(re.search(r"\d", text)) and not re.search(r"\d{4}", text)
+
+
+def _iso_day(day: re.Match[str]) -> str:
+    """
+    This function writes a day with its year last in ISO form.
+
+    Args:
+        day (re.Match[str]): The day as :data:`_YEAR_LAST` finds it, with one
+            reading (see :func:`_unclear`).
+
+    Returns:
+        str: ``2026-11-30`` for ``30/11/2026`` and for ``11/30/2026``.
+    """
+    first, second = int(day[1]), int(day[2])
+    if first > _MONTHS:
+        first, second = second, first
+    return f"{day[3]}-{first:02d}-{second:02d}"
 
 
 def _bound_text(value: object, name: str) -> str:
@@ -111,7 +129,8 @@ def _bound_text(value: object, name: str) -> str:
     This function returns a date bound as text, refusing one that can be misread.
 
     A number with decimals is refused too: ``2024.10`` is the number 2024.1,
-    which would be January.
+    which would be January. A day with its year last is put in ISO form here,
+    so that nothing else has to find out which figure is the month.
 
     Args:
         value (object): The bound: text, a date or a whole number (``2024``).
@@ -130,7 +149,7 @@ def _bound_text(value: object, name: str) -> str:
             "2026-11-01 and a month as 2026-11, as text."
         )
         raise ValueError(msg)
-    return text
+    return _YEAR_LAST.sub(_iso_day, text)
 
 
 def _day_bounds(

@@ -265,6 +265,11 @@ What an update fetches:
 
 - An entity that is new to the file, because you added it to the call or GIE
   to its listing, is fetched from the file's first gas day.
+- When a facility changes operator, GIE keeps its history under a separate code.
+  Once GIE lists that code, it is new to the file, and its days are added from
+  the file's first gas day on, next to the same days stored under the old code.
+  A sum over facilities or companies then counts them twice: begin a new file
+  after such a change, which GIE announces in its news.
 - An operator that was silent for months has the days it delivers late filled
   in. Several calls can keep one file.
 - No update goes back further than the file's first gas day. To lengthen a
@@ -277,8 +282,9 @@ What an update fetches:
   not show when it was last updated: each takes one more request for every
   300 days since the file's last gas day.
 - Days that arrive more than `lookback_days` late, after later days of the
-  same entity were stored, are not found. Run once with `start` set to the
-  first of them, or with a larger `lookback_days`.
+  same entity were stored, are not found, and neither are corrections of days
+  that old. Run once with `start` set to the first of them, or with a larger
+  `lookback_days`.
 
 Use the same dataset and options on every run. A stored file of the other
 shape (tidy against wide) or of the other dataset raises
@@ -291,7 +297,8 @@ are two ways on:
 - Pass `allow_schema_change=True` (`--allow-schema-change` on the command
   line). The file keeps its history; an added field is filled in for the days
   fetched in that run and later, and stays empty before. Later runs do not
-  need the option again, unless a field was dropped.
+  need the option again, unless a field was dropped: then every run needs it.
+  A scheduled job can have it from the start, so that it does not stop.
 - Delete the file and run the same call again, for the added field on every
   day.
 
