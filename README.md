@@ -439,7 +439,7 @@ it if needed).
 
 If you use this wrapper, please cite it (see `CITATION.cff`):
 
-> Morão, H. (2026). *pygie-client* (v0.3.0) [Software].
+> Morão, H. (2026). *pygie-client* (v0.4.0) [Software].
 > https://github.com/hmorao95/pygie-client
 
 **You must also credit GIE as the source of the data**, which is a condition

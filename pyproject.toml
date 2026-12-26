@@ -1,6 +1,6 @@
 [project]
 name = "pygie-client"
-version = "0.3.0"
+version = "0.4.0"
 description = "Python wrapper for GIE transparency platforms: AGSI+ gas storage, ALSI LNG terminals and IIP urgent market messages."
 readme = "README.md"
 requires-python = ">=3.12"
