@@ -27,7 +27,7 @@ from pygie.client import GIE, KEY_ENV, RATE_LIMIT  # For the public client and c
 from pygie.datasets import BASE_URLS, DATASETS, Dataset  # For the public dataset names
 from pygie.exceptions import RateLimitError  # For re-exporting the rate-limit error
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"
 
 __all__ = [
     "BASE_URLS",

@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-26
+
 ### Fixed
 
 - `update_csv` left gaps in a file that holds several countries, companies or
@@ -362,7 +364,8 @@ every day of every operator. A second run with `start` changes nothing then.
 - Network-mocked test suite on hand-made fixtures, one opt-in live test,
   Sphinx docs.
 
-[Unreleased]: https://github.com/hmorao95/pygie-client/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/hmorao95/pygie-client/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/hmorao95/pygie-client/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/hmorao95/pygie-client/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/hmorao95/pygie-client/compare/v0.1.2...v0.2.0
 [0.1.2]: https://github.com/hmorao95/pygie-client/compare/v0.1.1...v0.1.2
