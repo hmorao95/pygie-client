@@ -165,6 +165,35 @@ def test_cli_update_csv(cli: Any, fake: FakeGIE) -> None:
     assert series_queries(fake)[-1]["from"] == "2024-01-09"
 
 
+def test_cli_start_holds_until_the_file_has_rows(cli: Any, fake: FakeGIE) -> None:
+    """This function checks that --start is used for a file that has a header only."""
+    command = ["update-csv", "es.csv", "storage", "--country", "ES", "--start"]
+    fire.Fire(cli, command=[*command, "2025"])
+    assert (Path("outputs") / "es.csv").read_text("utf-8").count("\n") == 1
+    fire.Fire(cli, command=[*command, "2024-01-05"])
+    assert series_queries(fake)[-1]["from"] == "2024-01-05"
+
+
+def test_cli_goes_on_after_gie_adds_a_field(
+    cli: Any, fake: FakeGIE, monkeypatch: pytest.MonkeyPatch, capsys: Any
+) -> None:
+    """This function checks that the option which the error names works as it is written there."""
+    command = ["pygie-client", "update-csv", "es.csv", "storage", "--country", "ES"]
+    monkeypatch.setattr(sys, "argv", command)
+    cli_module.main()
+    fake.added = {"strategicStock": "1.5000"}
+    with pytest.raises(SystemExit):
+        cli_module.main()
+    assert "(--allow-schema-change on the command line)" in capsys.readouterr().err
+    for flag in ("--allow-schema-change", "--allow_schema_change=True"):
+        fake.added |= {f"field{len(flag)}": "2.0"}
+        monkeypatch.setattr(sys, "argv", [*command, flag])
+        cli_module.main()
+        assert "Wrote 12 new/revised rows" in capsys.readouterr().out
+    header = (Path("outputs") / "es.csv").read_text("utf-8").splitlines()[0]
+    assert header.endswith("strategic_stock,field21,field26")
+
+
 @pytest.mark.parametrize(
     ("typed", "first", "last"),
     [

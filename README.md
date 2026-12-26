@@ -103,11 +103,12 @@ gie = GIE()  # reads GIE_API_KEY
 gie.companies("storage", "ES")  # storage operators in Spain, with their EICs
 gie.facilities("lng", ["ES", "FR"])  # LNG terminals, with type and start date
 
-# Storage (AGSI+); dates are inclusive periods (2024, 2024-Q2, 2024-06, a day)
+# Storage (AGSI+); dates are inclusive periods (2024, 2024-Q2, 2024-06, 2024-06-30)
 eu = gie.storage(start="2020")  # the EU aggregate
 iberia = gie.storage(["ES", "PT", "FR"], start="2021-10", end="2023-03")
 by_site = gie.storage("ES", level="facility", start="2022")  # every Spanish facility
 one = gie.storage(facility="21W000000000081Y")  # a facility EIC is enough
+uk = gie.storage(["GB", "GB*"])  # until 30 December 2020, and since then
 
 # LNG (ALSI)
 terminals = gie.lng("ES", level="facility", start="2024", tidy=True)
@@ -133,6 +134,14 @@ Which series a call returns:
 | `facility=EIC` (company and country looked up if omitted) | that facility (or storage group) |
 | `level="company"` / `"facility"` with countries | every company / facility of those countries |
 | `level="country"` | every country in the listing |
+
+`facility=` together with `level="company"` or `level="country"` is refused:
+leave `level` out for the facility, or give its company or country for the
+coarser series.
+
+A day may be written in another way than `2026-11-30` if it has one reading,
+such as `30/11/2026`. One with two readings, such as `01/11/2026`, and one
+without a year of four digits are refused.
 
 Each request covers one entity, and up to 300 gas days per page; a long
 history of many facilities therefore takes many calls. At GIE's 60 calls a
@@ -167,8 +176,11 @@ Some things to know about the data (from GIE's API manual):
 - On ALSI, Spain's individual terminals report physical data, while the
   virtual balancing LNG tank (TVB, the `ai` aggregate) reports commercial
   data, so the two need not add up.
-- For the United Kingdom, EU data run until 2020-12-30 and non-EU data start
-  on 2020-12-31.
+- The United Kingdom has two country codes, on AGSI+ and on ALSI: `GB` holds
+  the data until 2020-12-30 (EU) and `GB*` those from 2020-12-31 on (non-EU).
+  `GB` alone therefore stops in 2020. For both parts ask for
+  `country=["GB", "GB*"]`, or `--country "GB;GB*"` on the command line. The
+  rows keep the code they were asked for with; the client does not join them.
 
 ## Request limits
 
@@ -233,22 +245,55 @@ With the extra installed (`pygie-client[polars]`), `as_polars=True` on `storage`
 
 ### Incremental updates
 
-`update_csv` writes the full extract on the first run; later runs re-fetch
-from `lookback_days` (30 by default) before the last stored gas day, upsert on
-the gas day and entity (plus `variable` with `tidy=True`), and leave the file
-untouched when nothing changed. It returns only the new/revised rows. The
-update is wrapkit's `update_frame`, so the file is sorted by entity (and
-variable), then gas day, and has the same bytes on every run. Use the same
-dataset and options on every run: a stored file with other columns (the tidy
-shape against the wide one) raises `wrapkit.incremental.SchemaChangeError`
-instead of mixing rows.
-`new_observations(existing, dataset, ...)` returns that delta for a DataFrame
-or CSV path without writing anything.
+`update_csv` writes the full extract on the first run. Later runs re-fetch
+each country, company or facility from `lookback_days` (30 by default) before
+its own last gas day with a value, upsert on the gas day and entity (plus
+`variable` with `tidy=True`), and leave the file untouched when nothing
+changed. It returns only the new/revised rows. The update is wrapkit's
+`update_frame`, so the file is sorted by entity (and variable), then gas day,
+and has the same bytes on every run.
 
 ```python
 gie.update_csv("lng_es.csv", "lng", country="ES", level="facility", tidy=True)
 delta = gie.new_observations("storage_es.csv", "storage", country="ES", start="2026-10")
 ```
+
+`new_observations(existing, dataset, ...)` returns the delta for a DataFrame
+or CSV path without writing anything.
+
+What an update fetches:
+
+- An entity that is new to the file, because you added it to the call or GIE
+  to its listing, is fetched from the file's first gas day.
+- An operator that was silent for months has the days it delivers late filled
+  in. Several calls can keep one file.
+- No update goes back further than the file's first gas day. To lengthen a
+  file backwards, pass `start` from Python.
+- A plant that has closed or never reports costs one request a run, like any
+  other. If GIE answers with 300 gas days or more without a value, older days
+  are not read. When the file does not hold the plant at all, a warning in
+  the log says so and names the way to look further back. A tidy file whose
+  plants have all been silent for that long is the exception, because it does
+  not show when it was last updated: each takes one more request for every
+  300 days since the file's last gas day.
+- Days that arrive more than `lookback_days` late, after later days of the
+  same entity were stored, are not found. Run once with `start` set to the
+  first of them, or with a larger `lookback_days`.
+
+Use the same dataset and options on every run. A stored file of the other
+shape (tidy against wide) or of the other dataset raises
+`wrapkit.incremental.SchemaChangeError` before anything is fetched.
+
+A wide file has one column per field, so an update also raises
+`SchemaChangeError` once GIE adds a field to its records or drops one. There
+are two ways on:
+
+- Pass `allow_schema_change=True` (`--allow-schema-change` on the command
+  line). The file keeps its history; an added field is filled in for the days
+  fetched in that run and later, and stays empty before. Later runs do not
+  need the option again, unless a field was dropped.
+- Delete the file and run the same call again, for the added field on every
+  day.
 
 ## Command line
 
@@ -269,7 +314,11 @@ uv run pygie-client unavailability --dataset lng --country ES --kind unplanned -
 uv run pygie-client umm --published 2025-02 --balancing-zone PVB --out umm.json
 
 uv run pygie-client update-csv storage_es.csv storage --country ES --level company --start 2016
+uv run pygie-client update-csv storage_uk.csv storage --country "GB;GB*"
 ```
+
+`update-csv` uses `--start` on the first run only, so the same line can run
+every day.
 
 Arguments that take several countries separate them with `;`. `--out` picks
 the format from the suffix (`.csv`, `.xlsx`, `.parquet`, `.json`). A failed
@@ -326,6 +375,8 @@ src/pygie/
                       it is served.
   exceptions.py       Exception types raised by pygie.
   frames.py           Build the frames the client returns from GIE's answers.
+  incremental.py      Work out what an update of a stored CSV has to fetch, and
+                      check its columns.
   queries.py          Check the arguments callers give and build GIE's query
                       parameters.
 tests/
@@ -336,6 +387,8 @@ tests/
   test_datasets.py    Tests for pygie.datasets: the dataset registry.
   test_exceptions.py  Tests for pygie.exceptions.
   test_frames.py      Tests for pygie.frames.
+  test_incremental.py Tests for pygie.incremental through update_csv: what an
+                      update fetches, and how often.
   test_init.py        Tests for the package interface: exports and versions.
   test_live.py        Live smoke test against the real GIE APIs (run with -m
                       live).

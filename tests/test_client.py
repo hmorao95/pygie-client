@@ -228,10 +228,9 @@ def test_errors_never_quote_part_of_the_key() -> None:
         FakeResponse(200, page),
     )
     gie = session_client(session, max_retries=0)
-    calls = [lambda: gie.storage("ES")] * 5 + [gie.companies]
-    for call in calls:
+    for number in range(6):
         with pytest.raises(RuntimeError) as excinfo:
-            call()
+            gie.storage("ES") if number < 5 else gie.companies()
         assert FAKE_KEY[:6] not in str(excinfo.value)
     assert not session.responses
 
@@ -545,9 +544,7 @@ def test_a_day_taken_out_while_paging_loses_no_other(
     assert "".join(q["page"] for q in series_queries(fake)) == asked
 
 
-def test_missing_days_inside_a_page_cost_no_request(
-    client: GIE, fake: FakeGIE
-) -> None:
+def test_missing_days_inside_a_page_cost_no_request(client: GIE, fake: FakeGIE) -> None:
     """This function checks that days GIE does not have are no reason to read a page again."""
     fake.days = pd.date_range("2022-01-01", periods=900)
     fake.left_out["ES"] = {"2022-03-01", "2022-03-02", "2023-11-05"}
@@ -1025,12 +1022,12 @@ def test_update_csv_cycle(client: GIE, fake: FakeGIE, tmp_path: Path) -> None:
     created = client.update_csv(path, "storage", country=["ES", "FR"], end="2024-01-10")
     assert len(created) == 20
     before = path.read_text("utf-8")
-    # The look-back starts 30 days before the last stored day.
+    # The look-back of 30 days stops at the file's first day.
     assert client.update_csv(
         path, "storage", country=["ES", "FR"], end="2024-01-10"
     ).empty
     assert path.read_text("utf-8") == before
-    assert series_queries(fake)[-1]["from"] == "2023-12-11"
+    assert series_queries(fake)[-1]["from"] == "2024-01-01"
     # A revision and two new days are upserted; history is kept.
     fake.revised["FR", "2024-01-09"] = "35.0000"
     changed = client.update_csv(path, "storage", lookback_days=2, country=["ES", "FR"])

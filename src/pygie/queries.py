@@ -155,7 +155,7 @@ def _day_bounds(
     Raises:
         ValueError: If a bound cannot be parsed or has more than one reading, or
             ``start`` is after ``end``.
-    """  # ruff: ignore[extraneous-docstring-exception] - also raised by _bound_text
+    """
     first = (
         period_start(_bound_text(start, "start")).normalize()
         if start is not None

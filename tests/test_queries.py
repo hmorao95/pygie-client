@@ -47,13 +47,21 @@ def test_day_bounds_reject_reversed_and_bad() -> None:
 
 @pytest.mark.parametrize(
     "bound",
-    ["01/11/2026", "01.11.2026", "1-11-2026 12:00", "30/11/26", "1 Dec", "12:00", 2024.1],
+    [
+        "01/11/2026",
+        "01.11.2026",
+        "1-11-2026 12:00",
+        "30/11/26",
+        "1 Dec",
+        "12:00",
+        2024.1,
+    ],
 )
 def test_day_bounds_reject_two_readings(bound: Any) -> None:
     """This function checks that a date with more than one reading is an error that names the accepted form."""
-    with pytest.raises(ValueError, match="start=.* more than one way.*2026-11-01"):
+    with pytest.raises(ValueError, match=r"start=.* more than one way.*2026-11-01"):
         queries._day_bounds(bound, None)
-    with pytest.raises(ValueError, match="end=.* more than one way.*2026-11-01"):
+    with pytest.raises(ValueError, match=r"end=.* more than one way.*2026-11-01"):
         queries._day_bounds(None, bound)
 
 
