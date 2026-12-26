@@ -8,6 +8,7 @@ import math  # For checking NaN values
 import sys  # For hiding polars from the import system
 from pathlib import Path  # For the temporary output paths
 from typing import cast  # For typed fakes
+from urllib.parse import quote  # For the form a key has in a URL
 
 import pandas as pd  # For reading back the written files
 import polars as pl  # For the polars frame type
@@ -237,6 +238,31 @@ def test_errors_never_quote_part_of_the_key() -> None:
             gie.storage("ES") if number < 5 else gie.companies()
         assert FAKE_KEY[:6] not in str(excinfo.value)
     assert not session.responses
+
+
+def test_errors_never_quote_the_key_url_encoded() -> None:
+    """This function checks that a key with signs is masked in the form it has in a URL too."""
+    key = "ab+cd/ef=gh"
+    for echoed in (quote(key, safe=""), quote(key, safe="").lower()):
+        gie = session_client(
+            FakeSession(FakeResponse(200, {"error": f"denied: {echoed}"})), key
+        )
+        with pytest.raises(RuntimeError, match="denied") as excinfo:
+            gie.storage("ES")
+        assert echoed not in str(excinfo.value)
+
+
+def test_the_key_does_not_follow_a_redirect() -> None:
+    """This function checks that the key stays with GIE when an answer points to another host."""
+    elsewhere = "https://elsewhere.example/api"
+    adapter = CannedAdapter({"last_page": 1, "data": []}, moved_to=elsewhere)
+    with GIE(FAKE_KEY) as gie:
+        gie.session.mount("https://", adapter)
+        assert gie.storage("ES").empty
+    first, second = adapter.sent
+    assert first.headers["x-key"] == FAKE_KEY
+    assert str(second.url).startswith(elsewhere)
+    assert FAKE_KEY not in str(second.headers)
 
 
 def test_snapshot_replays_without_a_key(

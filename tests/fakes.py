@@ -477,17 +477,23 @@ class FakeSession:
 
 
 class CannedAdapter(BaseAdapter):
-    """This class answers every request of a real ``requests.Session`` with one JSON body."""
+    """This class answers every request of a real ``requests.Session`` with one JSON body, after a redirect if one is given."""
 
-    def __init__(self, body: Any) -> None:
+    def __init__(self, body: Any, moved_to: str | None = None) -> None:
         """This method sets up the fake."""
         super().__init__()
         self.body = body
+        self.moved_to = moved_to
+        self.sent: list[requests.PreparedRequest] = []
 
     def send(self, request: requests.PreparedRequest, *_: Any, **__: Any) -> Any:
         """This method returns the answer; nothing is sent."""
+        self.sent.append(request.copy())  # as sent: a redirect changes the original
         answer = requests.Response()
         answer.status_code = 200
+        if self.moved_to and not str(request.url).startswith(self.moved_to):
+            answer.status_code = 302
+            answer.headers["Location"] = self.moved_to
         answer.url = str(request.url)
         answer.request = request
         answer.headers["Content-Type"] = "application/json"

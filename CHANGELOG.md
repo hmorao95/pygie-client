@@ -57,8 +57,16 @@ and this project adheres to [Semantic Versioning](https://semver.org).
   a header but no rows.
 - Document that the United Kingdom has two codes: `GB` until 30 December 2020
   and `GB*` since.
-- `uv.lock` moves wrapkit from 0.11.0 to 0.11.8. The range in `pyproject.toml`
-  is unchanged.
+- wrapkit 0.11.6 or later is now required (`wrapkit>=0.11.6,<0.12`); before,
+  any 0.11 version was accepted. With wrapkit 0.11.0 to 0.11.2 the API key was
+  sent on when an answer redirected to another host, and a snapshot recorded
+  with `WRAPKIT_SNAPSHOT=record` kept the key if an answer repeated it. Up to
+  0.11.5, a key with signs such as `+` or `/` that an answer repeated in
+  URL-encoded form was kept in snapshots and shown in error messages; a key of
+  letters and digits only was masked there. No redirect of GIE's API to another
+  host and no answer that repeats the key is known. Before you share a snapshot
+  recorded with an earlier version, search its files for your key.
+- `uv.lock` moves wrapkit from 0.11.0 to 0.11.8.
 
 ### Files to fetch again
 
